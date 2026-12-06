@@ -4,43 +4,76 @@
 
 [YTMU+no-YMP]: https://github.com/Mark02-2012/MaxMusic/releases/download/MaxMusic_9.37.2_2.4.1_(94)/MaxMusic_no_YMP_2.4.1_9.37.2.ipa
 
-<h1 p align="center">MaxMusic (ex YTMUltimate+)</h1>
-   
-<p align="center">
-<td><img src="Resources/IMG_5914.png" width=500
+# Music-attempt
 
+Music-attempt is a fork of [MaxMusic](https://github.com/Mark02-2012/MaxMusic) and [YTMusicUltimate](https://github.com/dayanch96/YTMusicUltimate) for YouTube Music on iOS. It adds a Downloads library, offline playback, and installable links to online music catalogs.
 
-<p align="center">
-<img src=https://user-images.githubusercontent.com/38832025/235781207-6d1ad44e-0c32-4aec-9c75-cb928ca8a0d3.png?raw=true) />
-</p>
+## What’s in this fork
 
-<p align="center">
-The best fork of <a href="https://github.com/dayanch96/YTMusicUltimate">YTMusicUltimate</a> that adds more tweaks and more customizzation for downloaded songs for the YouTube Music app on iOS.
+- **Downloads Home** has library shortcuts, recently played tracks, and a mini-player. Playlist pages include cover mosaics and controls to play, shuffle, add, sort, and remove tracks.
+- **App layouts** include System, Studio, and Hi-Fi. Choose one in **YTMusicUltimate → App layout**. Studio and Hi-Fi show the Downloads dashboard and playlist pages.
+- **Music sources** can import local audio through Files or download individual tracks from an installed HTTPS catalog. Both routes add MP3 or M4A files to the same library.
 
-<h2 p align="center">Disclaimer</h2>
-<p align="center">
-   This project is an independent developer modification and is not affiliated with, authorized, maintained, sponsored, or endorsed by Google LLC or YouTube Music. All product and company names are trademarks of their respective holders.
+| Downloads Home and playlist detail | Downloads library and offline player |
+| --- | --- |
+| ![Mockup of Downloads Home and a playlist](Resources/music-dashboard-preview.png) | ![Mockup of the Studio library and offline player](Resources/music-player-preview.png) |
 
-<h2 p align="center">More info</h2>
-<p align="center">
-   <strong>The updates will be released</strong> every new YTMusic/YTMusicUltimate version (estimated time for updates: 3-24 hours; VARIABLE), <strong>on my Telegram Channel 👉<a href="https://t.me/Mark02workshop_official">LINK TO JOIN</a>👈</strong>
+*Design mockups with sample artwork and tracks.*
 
-<p align="center">
-   <a href="#so-what-is-maxmusic">More info about MaxMusic</a>
+## Install or build
+
+This repository builds an arm64 iOS tweak. A rootful or rootless package must match your jailbreak. The sideloading build produces a tweak package for IPA assembly through the [IPA workflow](.github/workflows/main.yml). That workflow requires a compatible YouTube Music IPA. The [DEB workflow](.github/workflows/debgenerator.yml) builds the tweak package separately.
+
+Upstream releases and prior versions are available from [MaxMusic](https://github.com/Mark02-2012/MaxMusic/releases) and [YTMusicUltimate](https://github.com/ginsudev/YTMusicUltimate/releases). Use this repository’s source to build the features documented here.
 
 ## Bug reporting
-**In the repo may be some issues, so please report any issue in the [Issues](https://github.com/Mark02-2012/MaxMusic/issues) section.**
 
+Use [this repository’s Issues page](https://github.com/hahaha103413-byte/Music-attempt/issues). Include your iOS and YouTube Music versions, install method, selected layout, and steps to reproduce the issue.
 
-## Download Links
+## Import music from Files
 
-* **Jailbreak (Only YTMusicUltimate) DEPRECATED, WILL FIX:**
-Add __[https://ginsu.dev/repo](https://ginsu.dev/repo)__ to your favorite installer and download latest version from __[Releases](https://github.com/ginsudev/YTMusicUltimate/releases)__ page.
+In YouTube Music, open **Downloads** and tap the folder-plus icon. In Studio and Hi-Fi layouts, you can also tap **Add music** on Downloads Home. Choose **Files**, then select one or more MP3 or M4A files from a location such as On My iPhone or iCloud Drive. Imports appear under Tracks and can play offline or be added to playlists. If an import shares a name with a track already in your library, the app saves it under a numbered filename.
 
-(arm.deb version for Rootful and arm64.deb version for Rootless devices)
+Files is the first built-in music source. Developers can add another source by implementing the `YTMMusicSource` interface and registering it in `YTMBuiltInMusicSources()`. The source supplies local audio files, and the shared importer validates and saves them.
 
-* **Sideloading:**
-You can find pre-built IPAs in my [Telegram channel](https://t.me/Mark02workshop_official), but can also build one yourself, keep reading:
+## Install a music module link
+
+Open **Downloads → Music sources → Add Module Link** and paste an HTTPS URL that serves a version 1 JSON manifest. Open the installed module in **Music sources**, search its catalog by title or artist, and tap a track to import it. The catalog refreshes every time you open the module. To uninstall it, open the module and tap **Remove**. Previously imported tracks stay in Downloads.
+
+Host a JSON file like this on an HTTPS server and replace the URLs with direct links to MP3 or M4A files you can share:
+
+```json
+{
+  "version": 1,
+  "name": "My music catalog",
+  "tracks": [
+    {
+      "title": "Quiet Signals",
+      "artist": "Mira Vale",
+      "url": "https://music.example/quiet-signals.mp3"
+    },
+    {
+      "title": "Waterline",
+      "artist": "Juniper Field",
+      "url": "https://music.example/downloads/waterline",
+      "format": "m4a"
+    }
+  ]
+}
+```
+
+`artist` is optional. Include `format` when the URL path has no MP3 or M4A extension. Direct audio links and redirects must use HTTPS. Modules can list up to 1,000 tracks, with a 512 KiB manifest limit and a 100 MiB limit per track. This format describes catalogs and audio links. It does not execute scripts or fetch songs from streaming-page URLs.
+
+## Validation
+
+The Cloud build check compiles the full arm64 tweak with Theos and the iOS 16.5 SDK, then checks the package metadata, file layout, host-app filter, and embedded binary signature. The checks cover rootful, rootless, and rootless with sideloading hooks. Cloud runs Linux, so the following checks still require a compatible iPhone with YouTube Music installed:
+
+- Open settings and switch between System, Studio, and Hi-Fi. Reopen Downloads and verify the chosen layout persists.
+- Import MP3 and M4A files from Files. Try duplicate filenames and an invalid audio file, then verify playback and library state.
+- Install an HTTPS module link, search its catalog, import a track, and remove the module. Confirm the imported track stays in Downloads.
+- Create a playlist, add and remove tracks, sort it, and test Play and Shuffle. Check the mini-player, queue, seeking, repeat, and playback with the phone locked.
+
+Music-attempt is an independent modification. Google, YouTube Music, and their marks belong to their respective owners.
 
 ## How to build a YTMusicUltimate and MaxMusic IPA by yourself using Github actions
 

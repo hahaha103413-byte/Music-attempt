@@ -25,6 +25,7 @@ extern BOOL gIsOfflineUpdatingNowPlayingInfo;
 @property (nonatomic, assign, readonly) BOOL isOfflinePlayerActive;
 @property (nonatomic, strong, readonly) NSArray<NSString *> *playlist;
 @property (nonatomic, assign, readonly) NSInteger currentIndex;
+@property (nonatomic, copy, readonly) NSArray<NSString *> *recentlyPlayedFiles;
 @property (nonatomic, strong, readonly) NSString *currentFileName;
 @property (nonatomic, assign, readonly) BOOL isPlaying;
 @property (nonatomic, assign) BOOL isShuffleEnabled;
@@ -50,6 +51,7 @@ extern BOOL gIsOfflineUpdatingNowPlayingInfo;
 - (void)cycleRepeatMode;
 - (void)updatePlaylist:(NSArray<NSString *> *)playlist;
 - (void)markOnlinePlayerActive;
+- (NSURL *)downloadsDirectoryURL;
 - (NSURL *)fileURLForAudioName:(NSString *)name;
 - (UIImage *)artworkForAudioName:(NSString *)name;
 

@@ -1,6 +1,7 @@
 #import "YTMOfflinePlayerViewController.h"
 #import "YTMOfflinePlayerManager.h"
 #import "../Headers/Localization.h"
+#import "../Prefs/YTMSettingsAppearance.h"
 
 @interface YTMOfflinePlayerViewController () <UITableViewDelegate, UITableViewDataSource>
 @property (nonatomic, strong) UIButton *dismissButton;
@@ -23,6 +24,7 @@
 @property (nonatomic, strong) UITableView *queueTableView;
 
 @property (nonatomic, assign) BOOL isScrubbing;
+@property (nonatomic) YTMSettingsLayout musicLayout;
 @end
 
 @implementation YTMOfflinePlayerViewController
@@ -32,6 +34,10 @@
     
     self.view.backgroundColor = [UIColor colorWithRed:12/255.0 green:12/255.0 blue:14/255.0 alpha:1.0];
     
+    self.musicLayout = YTMCurrentSettingsLayout();
+    if (self.musicLayout != YTMSettingsLayoutSystem) {
+        self.view.backgroundColor = YTMLayoutBackgroundColor(self.musicLayout);
+    }
     [self setupUI];
     [self setupNotifications];
     [self updateUI];
@@ -42,6 +48,11 @@
 }
 
 - (void)setupUI {
+    BOOL customLayout = self.musicLayout != YTMSettingsLayoutSystem;
+    CGFloat playSize = customLayout ? 64 : 56;
+    CGFloat sideGap = customLayout ? 14 : 28;
+    CGFloat outerGap = customLayout ? 12 : 20;
+    UIColor *accent = customLayout ? YTMSettingsAccentColor() : UIColor.redColor;
     // Header dismiss button
     self.dismissButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.dismissButton.translatesAutoresizingMaskIntoConstraints = NO;
@@ -63,7 +74,7 @@
     self.artworkImageView = [[UIImageView alloc] init];
     self.artworkImageView.translatesAutoresizingMaskIntoConstraints = NO;
     self.artworkImageView.contentMode = UIViewContentModeScaleAspectFill;
-    self.artworkImageView.layer.cornerRadius = 14;
+    self.artworkImageView.layer.cornerRadius = self.musicLayout == YTMSettingsLayoutHiFi ? 4 : 14;
     self.artworkImageView.clipsToBounds = YES;
     self.artworkImageView.backgroundColor = [UIColor colorWithWhite:0.15 alpha:1.0];
     
@@ -80,7 +91,9 @@
     // Track Title
     self.titleLabel = [[UILabel alloc] init];
     self.titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.titleLabel.font = [UIFont systemFontOfSize:19 weight:UIFontWeightBold];
+    self.titleLabel.font = customLayout ? YTMLayoutFont(self.musicLayout, 24, UIFontWeightBold, UIFontTextStyleTitle2)
+                                        : [UIFont systemFontOfSize:19 weight:UIFontWeightBold];
+    self.titleLabel.adjustsFontForContentSizeCategory = customLayout;
     self.titleLabel.textColor = [UIColor whiteColor];
     self.titleLabel.numberOfLines = 1;
     self.titleLabel.textAlignment = NSTextAlignmentLeft;
@@ -89,7 +102,9 @@
     // Track Artist
     self.artistLabel = [[UILabel alloc] init];
     self.artistLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.artistLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    self.artistLabel.font = customLayout ? YTMLayoutFont(self.musicLayout, 15, UIFontWeightMedium, UIFontTextStyleSubheadline)
+                                         : [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    self.artistLabel.adjustsFontForContentSizeCategory = customLayout;
     self.artistLabel.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.7];
     self.artistLabel.textAlignment = NSTextAlignmentLeft;
     [self.view addSubview:self.artistLabel];
@@ -97,7 +112,7 @@
     // Scrubber Slider
     self.timeSlider = [[UISlider alloc] init];
     self.timeSlider.translatesAutoresizingMaskIntoConstraints = NO;
-    self.timeSlider.minimumTrackTintColor = [UIColor redColor];
+    self.timeSlider.minimumTrackTintColor = accent;
     self.timeSlider.maximumTrackTintColor = [[UIColor whiteColor] colorWithAlphaComponent:0.2];
     self.timeSlider.thumbTintColor = [UIColor whiteColor];
     [self.timeSlider addTarget:self action:@selector(sliderTouchDown) forControlEvents:UIControlEventTouchDown];
@@ -137,9 +152,9 @@
     
     self.playPauseButton = [UIButton buttonWithType:UIButtonTypeCustom];
     self.playPauseButton.translatesAutoresizingMaskIntoConstraints = NO;
-    self.playPauseButton.backgroundColor = [UIColor whiteColor];
+    self.playPauseButton.backgroundColor = customLayout ? accent : UIColor.whiteColor;
     self.playPauseButton.tintColor = [UIColor blackColor];
-    self.playPauseButton.layer.cornerRadius = 28;
+    self.playPauseButton.layer.cornerRadius = playSize / 2;
     self.playPauseButton.clipsToBounds = YES;
     [self.playPauseButton addTarget:self action:@selector(didTapPlayPause) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:self.playPauseButton];
@@ -174,6 +189,11 @@
     self.queueTableView.delegate = self;
     [self.view addSubview:self.queueTableView];
     
+    NSLayoutConstraint *artworkWidth = [artworkContainer.widthAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.widthAnchor multiplier:customLayout ? 0.80 : 0.55];
+    if (customLayout) {
+        artworkWidth.priority = UILayoutPriorityDefaultHigh;
+        [artworkContainer.heightAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.heightAnchor multiplier:0.42].active = YES;
+    }
     // Constraints
     [NSLayoutConstraint activateConstraints:@[
         // Artwork Image inner constraints
@@ -194,7 +214,7 @@
         // Artwork Container
         [artworkContainer.topAnchor constraintEqualToAnchor:self.dismissButton.bottomAnchor constant:16],
         [artworkContainer.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
-        [artworkContainer.widthAnchor constraintEqualToAnchor:self.view.widthAnchor multiplier:0.55],
+        artworkWidth,
         [artworkContainer.heightAnchor constraintEqualToAnchor:artworkContainer.widthAnchor],
         
         // Title & Artist
@@ -221,28 +241,28 @@
         // Play/Pause Center
         [self.playPauseButton.topAnchor constraintEqualToAnchor:self.timeSlider.bottomAnchor constant:28],
         [self.playPauseButton.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
-        [self.playPauseButton.widthAnchor constraintEqualToConstant:56],
-        [self.playPauseButton.heightAnchor constraintEqualToConstant:56],
+        [self.playPauseButton.widthAnchor constraintEqualToConstant:playSize],
+        [self.playPauseButton.heightAnchor constraintEqualToConstant:playSize],
         
         // Prev & Next
         [self.prevButton.centerYAnchor constraintEqualToAnchor:self.playPauseButton.centerYAnchor],
-        [self.prevButton.trailingAnchor constraintEqualToAnchor:self.playPauseButton.leadingAnchor constant:-28],
+        [self.prevButton.trailingAnchor constraintEqualToAnchor:self.playPauseButton.leadingAnchor constant:-sideGap],
         [self.prevButton.widthAnchor constraintEqualToConstant:36],
         [self.prevButton.heightAnchor constraintEqualToConstant:36],
         
         [self.nextButton.centerYAnchor constraintEqualToAnchor:self.playPauseButton.centerYAnchor],
-        [self.nextButton.leadingAnchor constraintEqualToAnchor:self.playPauseButton.trailingAnchor constant:28],
+        [self.nextButton.leadingAnchor constraintEqualToAnchor:self.playPauseButton.trailingAnchor constant:sideGap],
         [self.nextButton.widthAnchor constraintEqualToConstant:36],
         [self.nextButton.heightAnchor constraintEqualToConstant:36],
         
         // Shuffle & Repeat
         [self.shuffleButton.centerYAnchor constraintEqualToAnchor:self.playPauseButton.centerYAnchor],
-        [self.shuffleButton.trailingAnchor constraintEqualToAnchor:self.prevButton.leadingAnchor constant:-20],
+        [self.shuffleButton.trailingAnchor constraintEqualToAnchor:self.prevButton.leadingAnchor constant:-outerGap],
         [self.shuffleButton.widthAnchor constraintEqualToConstant:28],
         [self.shuffleButton.heightAnchor constraintEqualToConstant:28],
         
         [self.repeatButton.centerYAnchor constraintEqualToAnchor:self.playPauseButton.centerYAnchor],
-        [self.repeatButton.leadingAnchor constraintEqualToAnchor:self.nextButton.trailingAnchor constant:20],
+        [self.repeatButton.leadingAnchor constraintEqualToAnchor:self.nextButton.trailingAnchor constant:outerGap],
         [self.repeatButton.widthAnchor constraintEqualToConstant:28],
         [self.repeatButton.heightAnchor constraintEqualToConstant:28],
         
@@ -274,8 +294,9 @@
     NSString *playIconName = manager.isPlaying ? @"pause.fill" : @"play.fill";
     [self.playPauseButton setImage:[UIImage systemImageNamed:playIconName] forState:UIControlStateNormal];
     
+    UIColor *accent = self.musicLayout == YTMSettingsLayoutSystem ? UIColor.redColor : YTMSettingsAccentColor();
     // Shuffle style
-    self.shuffleButton.tintColor = manager.isShuffleEnabled ? [UIColor redColor] : [[UIColor whiteColor] colorWithAlphaComponent:0.5];
+    self.shuffleButton.tintColor = manager.isShuffleEnabled ? accent : [[UIColor whiteColor] colorWithAlphaComponent:0.5];
     
     // Repeat style
     switch (manager.repeatMode) {
@@ -285,11 +306,11 @@
             break;
         case YTMOfflineRepeatModeAll:
             [self.repeatButton setImage:[UIImage systemImageNamed:@"repeat"] forState:UIControlStateNormal];
-            self.repeatButton.tintColor = [UIColor redColor];
+            self.repeatButton.tintColor = accent;
             break;
         case YTMOfflineRepeatModeOne:
             [self.repeatButton setImage:[UIImage systemImageNamed:@"repeat.1"] forState:UIControlStateNormal];
-            self.repeatButton.tintColor = [UIColor redColor];
+            self.repeatButton.tintColor = accent;
             break;
     }
     

@@ -1,5 +1,6 @@
 #import "YTMOfflineMiniPlayerView.h"
 #import "YTMOfflinePlayerManager.h"
+#import "../Prefs/YTMSettingsAppearance.h"
 
 @interface YTMOfflineMiniPlayerView ()
 @property (nonatomic, strong) UIImageView *artworkImageView;
@@ -31,11 +32,19 @@
     self.layer.cornerRadius = 12;
     self.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
     self.clipsToBounds = YES;
+    YTMSettingsLayout layout = YTMCurrentSettingsLayout();
+    BOOL customLayout = layout != YTMSettingsLayoutSystem;
+    if (customLayout) {
+        self.backgroundColor = YTMLayoutSurfaceColor(layout);
+        self.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner |
+                                   kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+        self.layer.cornerRadius = layout == YTMSettingsLayoutStudio ? 14 : 6;
+    }
     
     // Top progress line
     self.progressView = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
     self.progressView.translatesAutoresizingMaskIntoConstraints = NO;
-    self.progressView.progressTintColor = [UIColor redColor];
+    self.progressView.progressTintColor = customLayout ? YTMSettingsAccentColor() : UIColor.redColor;
     self.progressView.trackTintColor = [[UIColor whiteColor] colorWithAlphaComponent:0.15];
     [self addSubview:self.progressView];
     
@@ -51,7 +60,7 @@
     // Labels stack / layout
     self.titleLabel = [[UILabel alloc] init];
     self.titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
+    self.titleLabel.font = customLayout ? YTMLayoutFont(layout, 14, UIFontWeightSemibold, UIFontTextStyleSubheadline) : [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
     self.titleLabel.textColor = [UIColor whiteColor];
     [self addSubview:self.titleLabel];
     
@@ -82,7 +91,7 @@
     
     [NSLayoutConstraint activateConstraints:@[
         // Progress view
-        [self.progressView.topAnchor constraintEqualToAnchor:self.topAnchor],
+        [(customLayout ? self.progressView.bottomAnchor : self.progressView.topAnchor) constraintEqualToAnchor:(customLayout ? self.bottomAnchor : self.topAnchor)],
         [self.progressView.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
         [self.progressView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
         [self.progressView.heightAnchor constraintEqualToConstant:2],

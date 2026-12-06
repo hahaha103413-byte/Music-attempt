@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #include "Prefs/YTMUltimateSettingsController.h"
+#import "Prefs/YTMSettingsAppearance.h"
 #include "Headers/Localization.h"
 
 @interface YTMAccountButton : UIButton
@@ -50,6 +51,8 @@
     YTMAccountButton *button = [[%c(YTMAccountButton) alloc] initWithTitle:@"YTMusicUltimate" identifier:@"ytmult" icon:icon actionBlock:^(BOOL arg4) {
         //Push YTMusicUltimate view controller.
         UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:[[YTMUltimateSettingsController alloc] init]];
+        nav.navigationBar.prefersLargeTitles = YES;
+        nav.navigationBar.tintColor = YTMSettingsAccentColor();
         [nav setModalPresentationStyle: UIModalPresentationFullScreen];
         [self._viewControllerForAncestor presentViewController:nav animated:YES completion:nil];
     }];

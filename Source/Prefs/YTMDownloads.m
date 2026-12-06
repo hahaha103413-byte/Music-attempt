@@ -1,4 +1,6 @@
+#import "../Music/YTMOnlineMusicModules.h"
 #import "YTMDownloads.h"
+#import "YTMSettingsAppearance.h"
 #import "../Player/YTMOfflinePlayerManager.h"
 #import "../Player/YTMOfflinePlayerViewController.h"
 #import "../Utils/YTMDownloadMetadata.h"
@@ -7,23 +9,41 @@
 + (void)ytm_playVideoWithID:(NSString *)videoId fromSender:(id)sender;
 @end
 
+@interface YTMDownloads ()
+@property (nonatomic) YTMSettingsLayout musicLayout;
+@property (nonatomic, strong) UILabel *libraryTitle;
+@property (nonatomic, strong) UIButton *musicSourcesButton;
+@property (nonatomic, strong) UIStackView *libraryFeature;
+@property (nonatomic) BOOL sortPlaylistByTitle;
+@property (nonatomic, copy) NSArray<NSString *> *homePlaylists;
+@property (nonatomic, copy) NSArray<NSString *> *homeRecentFiles;
+@end
+
 @implementation YTMDownloads
 
 - (void)viewDidLoad {
     [super viewDidLoad];
 
+    self.musicLayout = YTMCurrentSettingsLayout();
+    BOOL customLayout = self.musicLayout != YTMSettingsLayoutSystem;
     self.selectedAudioFiles = [NSMutableSet set];
 
-    self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
+    self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:customLayout ? UITableViewStyleGrouped : UITableViewStyleInsetGrouped];
     self.tableView.translatesAutoresizingMaskIntoConstraints = NO;
     self.tableView.dataSource = self;
     self.tableView.delegate = self;
     self.tableView.backgroundColor = [UIColor colorWithRed:3/255.0 green:3/255.0 blue:3/255.0 alpha:1.0];
+    if (customLayout) {
+        self.tableView.backgroundColor = YTMLayoutBackgroundColor(self.musicLayout);
+        self.tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
+        self.tableView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        self.view.backgroundColor = self.tableView.backgroundColor;
+    }
     [self.view addSubview:self.tableView];
 
     // Segmented control for All Tracks vs Playlists
-    self.segmentedControl = [[UISegmentedControl alloc] initWithItems:@[@"All Tracks", @"Playlists"]];
-    self.segmentedControl.selectedSegmentIndex = 0;
+    self.segmentedControl = [[UISegmentedControl alloc] initWithItems:customLayout ? @[@"Tracks", @"Playlists", @"Home"] : @[@"All Tracks", @"Playlists"]];
+    self.segmentedControl.selectedSegmentIndex = customLayout ? 2 : 0;
     // Use a subtle neutral highlight instead of inheriting the app's red tint;
     // leave the native control styling intact for its Liquid Glass appearance.
     self.segmentedControl.selectedSegmentTintColor = [UIColor colorWithWhite:1.0 alpha:0.12];
@@ -35,6 +55,20 @@
     self.segmentedControl.frame = CGRectMake(16, 16, self.view.frame.size.width - 72, 36);
     self.segmentedControl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [headerView addSubview:self.segmentedControl];
+    if (customLayout) {
+        self.libraryTitle = [[UILabel alloc] init];
+        self.libraryTitle.text = LOC(@"DOWNLOADS");
+        self.libraryTitle.font = YTMLayoutFont(self.musicLayout, 32, UIFontWeightBold, UIFontTextStyleLargeTitle);
+        self.libraryTitle.adjustsFontForContentSizeCategory = YES;
+        self.libraryTitle.accessibilityTraits |= UIAccessibilityTraitHeader;
+        self.libraryTitle.numberOfLines = 0;
+        self.libraryTitle.textColor = UIColor.whiteColor;
+        [headerView addSubview:self.libraryTitle];
+
+        self.segmentedControl.selectedSegmentTintColor = YTMSettingsAccentColor();
+        [self.segmentedControl setTitleTextAttributes:@{ NSForegroundColorAttributeName: UIColor.blackColor }
+                                           forState:UIControlStateSelected];
+    }
 
     // Put the trash button in the table's visible header, beside the filter.
     self.deleteSelectionButton = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -44,6 +78,13 @@
     self.deleteSelectionButton.tintColor = [UIColor systemRedColor];
     [self.deleteSelectionButton addTarget:self action:@selector(didTapDeleteSelectionButton) forControlEvents:UIControlEventTouchUpInside];
     [headerView addSubview:self.deleteSelectionButton];
+    self.musicSourcesButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImage *sourceIcon = [UIImage systemImageNamed:@"folder.badge.plus"] ?: [UIImage systemImageNamed:@"plus"];
+    [self.musicSourcesButton setImage:sourceIcon forState:UIControlStateNormal];
+    self.musicSourcesButton.tintColor = customLayout ? YTMSettingsAccentColor() : UIColor.whiteColor;
+    self.musicSourcesButton.accessibilityLabel = @"Music sources";
+    [self.musicSourcesButton addTarget:self action:@selector(showMusicSources:) forControlEvents:UIControlEventTouchUpInside];
+    [headerView addSubview:self.musicSourcesButton];
     self.tableView.tableHeaderView = headerView;
 
     self.miniPlayerView = [[YTMOfflineMiniPlayerView alloc] initWithFrame:CGRectZero];
@@ -64,14 +105,15 @@
         [self.tableView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [self.tableView.bottomAnchor constraintEqualToAnchor:self.miniPlayerView.topAnchor],
 
-        [self.miniPlayerView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [self.miniPlayerView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [self.miniPlayerView.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor],
+        [self.miniPlayerView.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:customLayout ? 12 : 0],
+        [self.miniPlayerView.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:customLayout ? -12 : 0],
+        [self.miniPlayerView.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:customLayout ? -6 : 0],
         [self.miniPlayerView.heightAnchor constraintEqualToConstant:64]
     ]];
 
     [self maybeShowEmptyState];
     [self refreshAudioFiles];
+    [self rebuildLibraryFeature];
     [self updateDeleteSelectionButton];
 
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(reloadData) name:@"ReloadDataNotification" object:nil];
@@ -81,6 +123,7 @@
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self refreshAudioFiles];
+    [self rebuildLibraryFeature];
     [self updateDeleteSelectionButton];
     [self.tableView reloadData];
     if (self.miniPlayerView) {
@@ -92,11 +135,31 @@
     [super viewDidLayoutSubviews];
     if (self.tableView.tableHeaderView) {
         UIView *header = self.tableView.tableHeaderView;
-        CGFloat width = self.view.bounds.size.width;
-        if (width > 0) {
-            header.frame = CGRectMake(0, 0, width, 64);
-            self.segmentedControl.frame = CGRectMake(16, 16, width - 72, 36);
-            self.deleteSelectionButton.frame = CGRectMake(MAX(0, width - 48), 16, 36, 36);
+        CGFloat width = self.tableView.bounds.size.width;
+        if (width <= 0) return;
+
+        CGFloat controlsTop = 16;
+        if (self.libraryTitle) {
+            CGFloat titleHeight = [self.libraryTitle sizeThatFits:CGSizeMake(MAX(0, width - 32), CGFLOAT_MAX)].height;
+            self.libraryTitle.frame = CGRectMake(16, 10, MAX(0, width - 32), ceil(titleHeight));
+            controlsTop = CGRectGetMaxY(self.libraryTitle.frame) + 12;
+        }
+        CGFloat featureTop = controlsTop + 48;
+        CGFloat featureHeight = 0;
+        if (self.libraryFeature) {
+            CGFloat featureWidth = MAX(0, width - 32);
+            featureHeight = [self.libraryFeature systemLayoutSizeFittingSize:CGSizeMake(featureWidth, UILayoutFittingCompressedSize.height)
+                                              withHorizontalFittingPriority:UILayoutPriorityRequired
+                                                    verticalFittingPriority:UILayoutPriorityFittingSizeLevel].height;
+            self.libraryFeature.frame = CGRectMake(16, featureTop, featureWidth, ceil(featureHeight));
+        }
+        CGSize size = CGSizeMake(width, featureTop + ceil(featureHeight));
+        CGFloat sourceX = MAX(0, width - (self.deleteSelectionButton.hidden ? 48 : 92));
+        self.segmentedControl.frame = CGRectMake(16, controlsTop, MAX(0, sourceX - 24), 36);
+        self.musicSourcesButton.frame = CGRectMake(sourceX, controlsTop - 4, 44, 44);
+        self.deleteSelectionButton.frame = CGRectMake(MAX(0, width - 48), controlsTop, 36, 36);
+        if (!CGSizeEqualToSize(header.frame.size, size)) {
+            header.frame = (CGRect){ CGPointZero, size };
             self.tableView.tableHeaderView = header;
         }
     }
@@ -104,16 +167,20 @@
 
 - (void)segmentChanged:(UISegmentedControl *)sender {
     self.selectedPlaylistFilter = nil;
+    self.sortPlaylistByTitle = NO;
     [self.selectedAudioFiles removeAllObjects];
     self.isSelectingAudioFiles = NO;
     [self updateDeleteSelectionButton];
     [self refreshAudioFiles];
+    [self rebuildLibraryFeature];
     [self.tableView reloadData];
 }
 
 - (void)updateDeleteSelectionButton {
     BOOL showingTracks = self.segmentedControl.selectedSegmentIndex == 0;
-    self.deleteSelectionButton.hidden = !showingTracks;
+    BOOL editingPlaylist = self.musicLayout != YTMSettingsLayoutSystem && self.selectedPlaylistFilter != nil;
+    self.deleteSelectionButton.hidden = !showingTracks || editingPlaylist;
+    [self.view setNeedsLayout];
     self.deleteSelectionButton.tintColor = [UIColor systemRedColor];
     UIImage *icon = [UIImage systemImageNamed:self.isSelectingAudioFiles ? @"trash.fill" : @"trash"];
     [self.deleteSelectionButton setImage:icon forState:UIControlStateNormal];
@@ -211,32 +278,34 @@
 
 - (void)reloadData {
     [self refreshAudioFiles];
+    [self rebuildLibraryFeature];
     [self.tableView reloadData];
 }
 
 - (void)onTrackChanged {
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.segmentedControl.selectedSegmentIndex == 2) [self rebuildLibraryFeature];
         [self.tableView reloadData];
     });
 }
 
-- (void)refreshAudioFiles {
-    NSURL *documentsURL = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] lastObject];
-    NSURL *downloadsURL = [documentsURL URLByAppendingPathComponent:@"YTMusicUltimate"];
+- (NSArray<NSString *> *)downloadedAudioFiles {
+    NSURL *downloadsURL = [YTMOfflinePlayerManager.sharedManager downloadsDirectoryURL];
     [[NSFileManager defaultManager] createDirectoryAtURL:downloadsURL withIntermediateDirectories:YES attributes:nil error:nil];
 
-    NSError *error;
-    NSArray *allFiles = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:downloadsURL.path error:&error];
-
-    if (error) {
-        return;
-    }
+    NSArray *allFiles = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:downloadsURL.path error:nil];
 
     NSPredicate *m4aPredicate = [NSPredicate predicateWithFormat:@"SELF ENDSWITH[c] '.m4a'"];
     NSPredicate *mp3Predicate = [NSPredicate predicateWithFormat:@"SELF ENDSWITH[c] '.mp3'"];
     NSPredicate *predicate = [NSCompoundPredicate orPredicateWithSubpredicates:@[m4aPredicate, mp3Predicate]];
 
-    NSArray *filtered = [allFiles filteredArrayUsingPredicate:predicate];
+    NSPredicate *visible = [NSPredicate predicateWithFormat:@"NOT (SELF BEGINSWITH '.')"];
+    return [allFiles filteredArrayUsingPredicate:[NSCompoundPredicate andPredicateWithSubpredicates:@[predicate, visible]]];
+}
+
+- (void)refreshAudioFiles {
+    NSArray<NSString *> *filtered = [self downloadedAudioFiles];
+    if (!filtered) return;
 
     if (self.selectedPlaylistFilter) {
         NSArray *playlistTracks = [YTMDownloadMetadata tracksForPlaylist:self.selectedPlaylistFilter];
@@ -251,6 +320,11 @@
                 }
             }
         }
+        if (self.sortPlaylistByTitle) {
+            [matched sortUsingComparator:^NSComparisonResult(NSString *first, NSString *second) {
+                return [[self displayTitleForFile:first] localizedStandardCompare:[self displayTitleForFile:second]];
+            }];
+        }
         self.audioFiles = matched;
     } else {
         self.audioFiles = [NSMutableArray arrayWithArray:filtered];
@@ -259,14 +333,513 @@
     [self maybeShowEmptyState];
 }
 
+#pragma mark - Music Sources
+
+- (void)showMusicSources:(UIButton *)sender {
+    UIAlertController *chooser = [UIAlertController alertControllerWithTitle:@"Music sources"
+                                                                     message:nil
+                                                              preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    NSArray<id<YTMMusicSource>> *sources = [YTMBuiltInMusicSources() arrayByAddingObjectsFromArray:YTMInstalledOnlineMusicSources()];
+    for (id<YTMMusicSource> source in sources) {
+        [chooser addAction:[UIAlertAction actionWithTitle:source.title style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            UIViewController *picker = [source makePickerWithSelection:^(NSArray<NSURL *> *files) {
+                if (!files.count) return;
+                __strong typeof(weakSelf) self = weakSelf;
+                if (self) [self importMusicFiles:files];
+                else YTMRemoveStagedOnlineTracks(files);
+            }];
+            [weakSelf presentViewController:picker animated:YES completion:nil];
+        }]];
+    }
+    [chooser addAction:[UIAlertAction actionWithTitle:@"Add Module Link" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [weakSelf promptForMusicModuleLink];
+    }]];
+    [chooser addAction:[UIAlertAction actionWithTitle:LOC(@"CANCEL") style:UIAlertActionStyleCancel handler:nil]];
+    chooser.popoverPresentationController.sourceView = sender;
+    chooser.popoverPresentationController.sourceRect = sender.bounds;
+    [self presentViewController:chooser animated:YES completion:nil];
+}
+
+- (void)promptForMusicModuleLink {
+    UIAlertController *prompt = [UIAlertController alertControllerWithTitle:@"Add Module Link"
+                                                                    message:@"Enter the HTTPS link to a music catalog."
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+    [prompt addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"https://example.com/module.json";
+        field.keyboardType = UIKeyboardTypeURL;
+        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+
+    __weak typeof(self) weakSelf = self;
+    __weak UIAlertController *weakPrompt = prompt;
+    [prompt addAction:[UIAlertAction actionWithTitle:@"Install" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *link = weakPrompt.textFields.firstObject.text;
+        weakSelf.musicSourcesButton.enabled = NO;
+        YTMInstallOnlineMusicModule(link, ^(NSString *name, NSString *error) {
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            self.musicSourcesButton.enabled = YES;
+            NSString *message = error ?: [NSString stringWithFormat:@"%@ is available in Music sources.", name];
+            UIAlertController *result = [UIAlertController alertControllerWithTitle:error ? @"Couldn't install module" : @"Module installed"
+                                                                            message:message
+                                                                     preferredStyle:UIAlertControllerStyleAlert];
+            [result addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+            // Validation failures can arrive before the install prompt finishes dismissing.
+            id<UIViewControllerTransitionCoordinator> transition = self.transitionCoordinator;
+            void (^presentResult)(void) = ^{
+                if (self.view.window && !self.presentedViewController) [self presentViewController:result animated:YES completion:nil];
+            };
+            if (transition) {
+                [transition animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) { presentResult(); }];
+            } else {
+                presentResult();
+            }
+        });
+    }]];
+    [prompt addAction:[UIAlertAction actionWithTitle:LOC(@"CANCEL") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:prompt animated:YES completion:nil];
+}
+
+- (void)importMusicFiles:(NSArray<NSURL *> *)files {
+    self.musicSourcesButton.enabled = NO;
+    __weak typeof(self) weakSelf = self;
+    YTMImportMusicFiles(files, ^(NSUInteger imported, NSArray<NSString *> *failures) {
+        YTMRemoveStagedOnlineTracks(files);
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+
+        self.musicSourcesButton.enabled = YES;
+        if (imported) {
+            [self showLibraryTracks];
+            [[NSNotificationCenter defaultCenter] postNotificationName:@"ReloadDataNotification" object:nil];
+        }
+
+        NSString *message = [NSString stringWithFormat:@"%lu added, %lu skipped.", (unsigned long)imported, (unsigned long)failures.count];
+        if (failures.count) {
+            NSArray *details = [failures subarrayWithRange:NSMakeRange(0, MIN(failures.count, 3))];
+            message = [message stringByAppendingFormat:@"\n\n%@", [details componentsJoinedByString:@"\n"]];
+        }
+        UIAlertController *result = [UIAlertController alertControllerWithTitle:imported ? @"Import complete" : @"Couldn't import tracks"
+                                                                        message:message
+                                                                 preferredStyle:UIAlertControllerStyleAlert];
+        [result addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        if (self.view.window && !self.presentedViewController) [self presentViewController:result animated:YES completion:nil];
+    });
+}
+
+#pragma mark - Library Dashboard
+
+- (NSString *)displayTitleForFile:(NSString *)file {
+    NSString *title = [YTMDownloadMetadata metadataForFileName:file][@"title"];
+    if (title.length) return title;
+    NSString *name = file.stringByDeletingPathExtension;
+    NSRange separator = [name rangeOfString:@" - "];
+    return separator.location == NSNotFound ? name : [name substringFromIndex:NSMaxRange(separator)];
+}
+
+- (UILabel *)libraryLabel:(NSString *)text size:(CGFloat)size weight:(UIFontWeight)weight style:(UIFontTextStyle)style {
+    UILabel *label = [[UILabel alloc] init];
+    label.text = text;
+    label.font = YTMLayoutFont(self.musicLayout, size, weight, style);
+    label.adjustsFontForContentSizeCategory = YES;
+    label.textColor = UIColor.whiteColor;
+    label.numberOfLines = 0;
+    return label;
+}
+
+- (UIButton *)libraryButton:(NSString *)title symbol:(NSString *)symbol action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    button.backgroundColor = YTMLayoutSurfaceColor(self.musicLayout);
+    button.tintColor = UIColor.whiteColor;
+    button.layer.cornerRadius = 12;
+    YTMSettingsLayout layout = self.musicLayout;
+    UIFont *font = YTMLayoutFont(layout, 15, UIFontWeightSemibold, UIFontTextStyleSubheadline);
+    UIImageSymbolConfiguration *symbolStyle = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleSubheadline
+                                                                                                scale:UIImageSymbolScaleMedium];
+    UIImage *icon = symbol ? [UIImage systemImageNamed:symbol withConfiguration:symbolStyle] : nil;
+    Class configurationClass = NSClassFromString(@"UIButtonConfiguration");
+    if (configurationClass && [button respondsToSelector:@selector(setConfiguration:)]) {
+        if (title.length) {
+            UIButtonConfiguration *configuration = [configurationClass plainButtonConfiguration];
+            configuration.title = title;
+            configuration.image = icon;
+            configuration.imagePadding = 7;
+            configuration.contentInsets = NSDirectionalEdgeInsetsMake(10, 8, 10, 8);
+            configuration.baseForegroundColor = UIColor.whiteColor;
+            configuration.titleTextAttributesTransformer = ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *attributes) {
+                NSMutableDictionary *styled = [attributes mutableCopy];
+                styled[NSFontAttributeName] = YTMLayoutFont(layout, 15, UIFontWeightSemibold, UIFontTextStyleSubheadline);
+                return styled;
+            };
+            button.configuration = configuration;
+        }
+    } else {
+        button.contentEdgeInsets = UIEdgeInsetsMake(10, 8, 10, 8);
+        [button setTitle:icon ? [@" " stringByAppendingString:title] : title forState:UIControlStateNormal];
+        [button setImage:icon forState:UIControlStateNormal];
+        [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    }
+    button.titleLabel.font = font;
+    button.titleLabel.adjustsFontForContentSizeCategory = YES;
+    button.titleLabel.numberOfLines = 0;
+    button.titleLabel.textAlignment = NSTextAlignmentCenter;
+    if (title.length) button.accessibilityLabel = title;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [button.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+    return button;
+}
+
+- (UIImage *)playlistArtwork {
+    YTMOfflinePlayerManager *manager = YTMOfflinePlayerManager.sharedManager;
+    NSUInteger count = MIN(self.audioFiles.count, 4);
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(280, 280)];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [YTMLayoutSurfaceColor(self.musicLayout) setFill];
+        UIRectFill(CGRectMake(0, 0, 280, 280));
+        CGFloat side = count <= 1 ? 280 : 140;
+        for (NSUInteger index = 0; index < (count <= 1 ? 1 : 4); index++) {
+            UIImage *image = index < count ? [manager artworkForAudioName:self.audioFiles[index]] : [UIImage systemImageNamed:@"music.note"];
+            if (image.size.width <= 0 || image.size.height <= 0) continue;
+            CGRect tile = CGRectMake((index % 2) * side, (index / 2) * side, side, side);
+            CGFloat scale = image.isSymbolImage ? side * 0.36 / MAX(image.size.width, image.size.height)
+                                               : side / MIN(image.size.width, image.size.height);
+            CGSize size = CGSizeMake(image.size.width * scale, image.size.height * scale);
+            CGContextSaveGState(context.CGContext);
+            CGContextClipToRect(context.CGContext, tile);
+            if (image.isSymbolImage) image = [image imageWithTintColor:YTMSettingsAccentColor()];
+            [image drawInRect:CGRectMake(CGRectGetMidX(tile) - size.width / 2, CGRectGetMidY(tile) - size.height / 2, size.width, size.height)];
+            CGContextRestoreGState(context.CGContext);
+        }
+    }];
+}
+
+- (UIView *)libraryTile:(NSString *)title artwork:(UIImage *)artwork action:(SEL)action index:(NSInteger)index {
+    UIButton *button = [self libraryButton:@"" symbol:nil action:action];
+    button.accessibilityLabel = title;
+    button.tag = index;
+    button.clipsToBounds = YES;
+
+    UIImageView *cover = [[UIImageView alloc] initWithImage:artwork];
+    cover.translatesAutoresizingMaskIntoConstraints = NO;
+    cover.contentMode = artwork.isSymbolImage ? UIViewContentModeCenter : UIViewContentModeScaleAspectFill;
+    cover.tintColor = YTMSettingsAccentColor();
+    cover.alpha = artwork.isSymbolImage ? 1 : 0.7;
+    [button addSubview:cover];
+
+    UILabel *label = [self libraryLabel:title size:14 weight:UIFontWeightSemibold style:UIFontTextStyleSubheadline];
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    label.backgroundColor = [YTMLayoutBackgroundColor(self.musicLayout) colorWithAlphaComponent:0.92];
+    label.textAlignment = NSTextAlignmentCenter;
+    label.numberOfLines = 2;
+    [button addSubview:label];
+
+    if (action == @selector(playRecentDownload:)) {
+        UIImage *playIcon = [UIImage systemImageNamed:@"play.circle.fill"
+                                    withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:25 weight:UIImageSymbolWeightSemibold]];
+        UIImageView *playBadge = [[UIImageView alloc] initWithImage:playIcon];
+        playBadge.translatesAutoresizingMaskIntoConstraints = NO;
+        playBadge.tintColor = UIColor.whiteColor;
+        playBadge.layer.shadowColor = UIColor.blackColor.CGColor;
+        playBadge.layer.shadowOpacity = 0.7;
+        playBadge.layer.shadowRadius = 3;
+        playBadge.layer.shadowOffset = CGSizeMake(0, 1);
+        [button addSubview:playBadge];
+        [NSLayoutConstraint activateConstraints:@[
+            [playBadge.trailingAnchor constraintEqualToAnchor:cover.trailingAnchor constant:-8],
+            [playBadge.bottomAnchor constraintEqualToAnchor:cover.bottomAnchor constant:-8],
+        ]];
+        button.accessibilityLabel = [NSString stringWithFormat:@"Play %@", title];
+    }
+
+    [NSLayoutConstraint activateConstraints:@[
+        [button.heightAnchor constraintGreaterThanOrEqualToConstant:112],
+        [cover.topAnchor constraintEqualToAnchor:button.topAnchor],
+        [cover.bottomAnchor constraintEqualToAnchor:label.topAnchor],
+        [cover.leadingAnchor constraintEqualToAnchor:button.leadingAnchor],
+        [cover.trailingAnchor constraintEqualToAnchor:button.trailingAnchor],
+        [label.leadingAnchor constraintEqualToAnchor:button.leadingAnchor],
+        [label.trailingAnchor constraintEqualToAnchor:button.trailingAnchor],
+        [label.bottomAnchor constraintEqualToAnchor:button.bottomAnchor],
+        [label.topAnchor constraintGreaterThanOrEqualToAnchor:button.topAnchor constant:54],
+        [label.heightAnchor constraintGreaterThanOrEqualToConstant:36],
+    ]];
+    return button;
+}
+
+- (void)rebuildLibraryFeature {
+    [self.libraryFeature removeFromSuperview];
+    self.libraryFeature = nil;
+    if (self.musicLayout == YTMSettingsLayoutSystem) return;
+
+    BOOL home = self.segmentedControl.selectedSegmentIndex == 2;
+    self.libraryTitle.text = home ? @"Home" : LOC(@"DOWNLOADS");
+    if (!home && !self.selectedPlaylistFilter) {
+        [self.view setNeedsLayout];
+        return;
+    }
+
+    UIStackView *content = [[UIStackView alloc] init];
+    content.axis = UILayoutConstraintAxisVertical;
+    content.spacing = 12;
+    content.layoutMargins = UIEdgeInsetsMake(0, 0, 16, 0);
+    content.layoutMarginsRelativeArrangement = YES;
+    self.libraryFeature = content;
+    [self.tableView.tableHeaderView addSubview:content];
+
+    if (home) {
+        [self populateLibraryHome:content];
+    } else {
+        UIImageView *cover = [[UIImageView alloc] initWithImage:[self playlistArtwork]];
+        cover.clipsToBounds = YES;
+        cover.layer.cornerRadius = 12;
+        cover.contentMode = UIViewContentModeScaleAspectFill;
+        UIView *coverFrame = [[UIView alloc] init];
+        cover.translatesAutoresizingMaskIntoConstraints = NO;
+        [coverFrame addSubview:cover];
+        [NSLayoutConstraint activateConstraints:@[
+            [cover.topAnchor constraintEqualToAnchor:coverFrame.topAnchor],
+            [cover.bottomAnchor constraintEqualToAnchor:coverFrame.bottomAnchor],
+            [cover.centerXAnchor constraintEqualToAnchor:coverFrame.centerXAnchor],
+            [cover.widthAnchor constraintEqualToConstant:224],
+            [cover.heightAnchor constraintEqualToAnchor:cover.widthAnchor],
+        ]];
+
+        UIButton *back = [self libraryButton:@"Playlists" symbol:@"chevron.left" action:@selector(showLibraryPlaylists)];
+        [content addArrangedSubview:back];
+        [content addArrangedSubview:coverFrame];
+        UILabel *title = [self libraryLabel:self.selectedPlaylistFilter size:29 weight:UIFontWeightBold style:UIFontTextStyleTitle1];
+        title.accessibilityTraits |= UIAccessibilityTraitHeader;
+        [content addArrangedSubview:title];
+        UILabel *count = [self libraryLabel:[NSString stringWithFormat:@"%lu tracks", (unsigned long)self.audioFiles.count]
+                                      size:14 weight:UIFontWeightRegular style:UIFontTextStyleSubheadline];
+        count.textColor = [UIColor.whiteColor colorWithAlphaComponent:0.7];
+        [content addArrangedSubview:count];
+
+        UIButton *play = [self libraryButton:@"Play" symbol:@"play.fill" action:@selector(playLibraryPlaylist:)];
+        play.backgroundColor = YTMSettingsAccentColor();
+        play.tintColor = UIColor.blackColor;
+        if ([play respondsToSelector:@selector(configuration)] && play.configuration) {
+            UIButtonConfiguration *configuration = play.configuration;
+            configuration.baseForegroundColor = UIColor.blackColor;
+            play.configuration = configuration;
+        } else {
+            [play setTitleColor:UIColor.blackColor forState:UIControlStateNormal];
+        }
+        UIButton *shuffle = [self libraryButton:@"Shuffle" symbol:@"shuffle" action:@selector(playLibraryPlaylist:)];
+        shuffle.tag = 1;
+        play.enabled = shuffle.enabled = self.audioFiles.count > 0;
+        UIStackView *actions = [[UIStackView alloc] initWithArrangedSubviews:@[play, shuffle]];
+        actions.distribution = UIStackViewDistributionFillEqually;
+        actions.spacing = 10;
+        [content addArrangedSubview:actions];
+        UIButton *add = [self libraryButton:@"Add" symbol:@"plus" action:@selector(addToOpenPlaylist:)];
+        UIButton *sort = [self libraryButton:self.sortPlaylistByTitle ? @"By title" : @"Sort"
+                                       symbol:self.sortPlaylistByTitle ? @"textformat.abc" : @"arrow.up.arrow.down"
+                                       action:@selector(togglePlaylistSort)];
+        sort.accessibilityLabel = @"Sort";
+        sort.accessibilityValue = self.sortPlaylistByTitle ? @"By title" : @"Playlist order";
+        UIButton *edit = [self libraryButton:@"Edit" symbol:@"pencil" action:@selector(editOpenPlaylist:)];
+        UIStackView *tools = [[UIStackView alloc] initWithArrangedSubviews:@[add, sort, edit]];
+        tools.distribution = UIStackViewDistributionFillEqually;
+        tools.spacing = 8;
+        [content addArrangedSubview:tools];
+    }
+    [self.view setNeedsLayout];
+}
+
+- (void)populateLibraryHome:(UIStackView *)content {
+    NSMutableArray<UIView *> *tiles = [NSMutableArray array];
+    [tiles addObject:[self libraryTile:@"My Tracks" artwork:[UIImage systemImageNamed:@"music.note"]
+                                  action:@selector(showLibraryTracks) index:0]];
+    [tiles addObject:[self libraryTile:@"Playlists" artwork:[UIImage systemImageNamed:@"music.note.list"]
+                                  action:@selector(showLibraryPlaylists) index:0]];
+    NSArray<NSString *> *playlists = [YTMDownloadMetadata allPlaylists];
+    self.homePlaylists = [playlists subarrayWithRange:NSMakeRange(0, MIN(playlists.count, 4))];
+    YTMOfflinePlayerManager *manager = YTMOfflinePlayerManager.sharedManager;
+    for (NSUInteger index = 0; index < self.homePlaylists.count; index++) {
+        NSString *playlist = self.homePlaylists[index];
+        NSString *first = [YTMDownloadMetadata tracksForPlaylist:playlist].firstObject;
+        UIImage *cover = first ? [manager artworkForAudioName:first] : [UIImage systemImageNamed:@"music.note.list"];
+        [tiles addObject:[self libraryTile:playlist artwork:cover action:@selector(openHomePlaylist:) index:index]];
+    }
+
+    NSUInteger columns = UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory) ? 2 : 3;
+    if (tiles.count == 2) columns = 2;
+    for (NSUInteger index = 0; index < tiles.count; index += columns) {
+        UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:
+            [tiles subarrayWithRange:NSMakeRange(index, MIN(columns, tiles.count - index))]];
+        row.distribution = UIStackViewDistributionFillEqually;
+        row.spacing = 10;
+        while (row.arrangedSubviews.count < columns) [row addArrangedSubview:[[UIView alloc] init]];
+        [content addArrangedSubview:row];
+    }
+
+    [content addArrangedSubview:[self libraryButton:@"Add music" symbol:@"folder.badge.plus" action:@selector(showMusicSources:)]];
+    UILabel *heading = [self libraryLabel:@"Recently played" size:23 weight:UIFontWeightBold style:UIFontTextStyleTitle2];
+    heading.accessibilityTraits |= UIAccessibilityTraitHeader;
+    [content setCustomSpacing:24 afterView:content.arrangedSubviews.lastObject];
+    [content addArrangedSubview:heading];
+
+    NSSet *available = [NSSet setWithArray:self.audioFiles ?: @[]];
+    NSMutableArray<NSString *> *recent = [NSMutableArray array];
+    for (NSString *file in manager.recentlyPlayedFiles) {
+        if ([available containsObject:file]) [recent addObject:file];
+        if (recent.count == 8) break;
+    }
+    self.homeRecentFiles = recent;
+    if (!recent.count) {
+        UILabel *empty = [self libraryLabel:@"Tracks you play from Downloads will appear here." size:15
+                                     weight:UIFontWeightRegular style:UIFontTextStyleBody];
+        empty.textColor = [UIColor.whiteColor colorWithAlphaComponent:0.7];
+        [content addArrangedSubview:empty];
+        if (self.audioFiles.count) {
+            [content addArrangedSubview:[self libraryButton:@"Shuffle your downloads" symbol:@"shuffle" action:@selector(shuffleDownloads)]];
+        }
+        return;
+    }
+
+    UIScrollView *shelf = [[UIScrollView alloc] init];
+    shelf.showsHorizontalScrollIndicator = NO;
+    UIStackView *row = [[UIStackView alloc] init];
+    row.spacing = 12;
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [shelf addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.leadingAnchor constraintEqualToAnchor:shelf.contentLayoutGuide.leadingAnchor],
+        [row.trailingAnchor constraintEqualToAnchor:shelf.contentLayoutGuide.trailingAnchor],
+        [row.topAnchor constraintEqualToAnchor:shelf.contentLayoutGuide.topAnchor],
+        [row.bottomAnchor constraintEqualToAnchor:shelf.contentLayoutGuide.bottomAnchor],
+        [row.heightAnchor constraintEqualToAnchor:shelf.frameLayoutGuide.heightAnchor],
+        [shelf.heightAnchor constraintEqualToConstant:180],
+    ]];
+    for (NSUInteger index = 0; index < recent.count; index++) {
+        NSString *file = recent[index];
+        UIView *tile = [self libraryTile:[self displayTitleForFile:file] artwork:[manager artworkForAudioName:file]
+                                   action:@selector(playRecentDownload:) index:index];
+        [tile.widthAnchor constraintEqualToConstant:146].active = YES;
+        [row addArrangedSubview:tile];
+    }
+    [content addArrangedSubview:shelf];
+
+    UIButton *mix = [self libraryButton:@"Shuffle your downloads" symbol:@"shuffle" action:@selector(shuffleDownloads)];
+    [content addArrangedSubview:mix];
+}
+
+- (void)showLibraryTracks {
+    self.segmentedControl.selectedSegmentIndex = 0;
+    [self segmentChanged:self.segmentedControl];
+}
+
+- (void)showLibraryPlaylists {
+    self.segmentedControl.selectedSegmentIndex = 1;
+    [self segmentChanged:self.segmentedControl];
+}
+
+- (void)openPlaylist:(NSString *)name {
+    self.segmentedControl.selectedSegmentIndex = 0;
+    self.selectedPlaylistFilter = name;
+    self.sortPlaylistByTitle = NO;
+    self.isSelectingAudioFiles = NO;
+    [self.selectedAudioFiles removeAllObjects];
+    [self updateDeleteSelectionButton];
+    [self refreshAudioFiles];
+    [self rebuildLibraryFeature];
+    [self.tableView reloadData];
+    [self.tableView setContentOffset:CGPointMake(0, -self.tableView.adjustedContentInset.top) animated:NO];
+}
+
+- (void)openHomePlaylist:(UIButton *)button {
+    if ((NSUInteger)button.tag < self.homePlaylists.count) [self openPlaylist:self.homePlaylists[button.tag]];
+}
+
+- (void)togglePlaylistSort {
+    self.sortPlaylistByTitle = !self.sortPlaylistByTitle;
+    [self refreshAudioFiles];
+    [self rebuildLibraryFeature];
+    [self.tableView reloadData];
+}
+
+- (void)addToOpenPlaylist:(UIButton *)sender {
+    NSString *playlist = self.selectedPlaylistFilter;
+    NSSet *existing = [NSSet setWithArray:self.audioFiles ?: @[]];
+    NSMutableArray<NSString *> *available = [NSMutableArray array];
+    for (NSString *file in [self downloadedAudioFiles]) {
+        if (![existing containsObject:file]) [available addObject:file];
+    }
+
+    UIAlertController *picker = [UIAlertController alertControllerWithTitle:@"Add tracks"
+                                                                     message:available.count ? nil : @"All downloaded tracks are already in this playlist."
+                                                              preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSString *file in available) {
+        [picker addAction:[UIAlertAction actionWithTitle:[self displayTitleForFile:file] style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *action) {
+            [YTMDownloadMetadata addTrack:file toPlaylist:playlist];
+            [self reloadData];
+        }]];
+    }
+    [picker addAction:[UIAlertAction actionWithTitle:LOC(@"CANCEL") style:UIAlertActionStyleCancel handler:nil]];
+    picker.popoverPresentationController.sourceView = sender;
+    picker.popoverPresentationController.sourceRect = sender.bounds;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)editOpenPlaylist:(UIButton *)sender {
+    NSString *playlist = self.selectedPlaylistFilter;
+    UIAlertController *editor = [UIAlertController alertControllerWithTitle:@"Edit playlist"
+                                                                     message:@"Swipe a track to remove it from this playlist."
+                                                              preferredStyle:UIAlertControllerStyleActionSheet];
+    [editor addAction:[UIAlertAction actionWithTitle:@"Delete playlist" style:UIAlertActionStyleDestructive
+                                             handler:^(UIAlertAction *action) {
+        [YTMDownloadMetadata deletePlaylistNamed:playlist];
+        [self showLibraryPlaylists];
+    }]];
+    [editor addAction:[UIAlertAction actionWithTitle:LOC(@"CANCEL") style:UIAlertActionStyleCancel handler:nil]];
+    editor.popoverPresentationController.sourceView = sender;
+    editor.popoverPresentationController.sourceRect = sender.bounds;
+    [self presentViewController:editor animated:YES completion:nil];
+}
+
+- (void)startLibraryPlaybackAtIndex:(NSUInteger)index shuffle:(BOOL)shuffle {
+    if (index >= self.audioFiles.count) return;
+    YTMOfflinePlayerManager *manager = YTMOfflinePlayerManager.sharedManager;
+    manager.isShuffleEnabled = shuffle;
+    [manager playPlaylist:self.audioFiles startIndex:index];
+    YTMOfflinePlayerViewController *player = [[YTMOfflinePlayerViewController alloc] init];
+    player.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self presentViewController:player animated:YES completion:nil];
+}
+
+- (void)playRecentDownload:(UIButton *)button {
+    if ((NSUInteger)button.tag >= self.homeRecentFiles.count) return;
+    NSUInteger index = [self.audioFiles indexOfObject:self.homeRecentFiles[button.tag]];
+    [self startLibraryPlaybackAtIndex:index shuffle:NO];
+}
+
+- (void)playLibraryPlaylist:(UIButton *)button {
+    if (!self.audioFiles.count) return;
+    BOOL shuffle = button.tag == 1;
+    NSUInteger index = shuffle ? arc4random_uniform((uint32_t)self.audioFiles.count) : 0;
+    [self startLibraryPlaybackAtIndex:index shuffle:shuffle];
+}
+
+- (void)shuffleDownloads {
+    if (!self.audioFiles.count) return;
+    [self startLibraryPlaybackAtIndex:arc4random_uniform((uint32_t)self.audioFiles.count) shuffle:YES];
+}
+
 #pragma mark - Table view stuff
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (self.segmentedControl.selectedSegmentIndex == 0) {
+        if (self.selectedPlaylistFilter && self.musicLayout != YTMSettingsLayoutSystem) return nil;
         if (self.selectedPlaylistFilter) {
+            if (self.musicLayout != YTMSettingsLayoutSystem && section != 0) return nil;
             return [NSString stringWithFormat:@"Playlist: %@", self.selectedPlaylistFilter];
         }
-        return @"\n";
+        return self.musicLayout == YTMSettingsLayoutSystem ? @"\n" : nil;
     }
     return nil;
 }
@@ -281,11 +854,16 @@
             return 0;
         }
     }
+    if (self.musicLayout != YTMSettingsLayoutSystem) {
+        CGFloat title = YTMLayoutFont(self.musicLayout, 17, UIFontWeightSemibold, UIFontTextStyleBody).lineHeight;
+        CGFloat detail = YTMLayoutFont(self.musicLayout, 13, UIFontWeightRegular, UIFontTextStyleFootnote).lineHeight;
+        return MAX(68, ceil(title + detail) + 18);
+    }
     return UITableViewAutomaticDimension;
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 2;
+    return self.segmentedControl.selectedSegmentIndex == 2 ? 0 : 2;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -307,7 +885,15 @@
     cell.backgroundColor = [UIColor colorWithRed:20/255.0 green:20/255.0 blue:20/255.0 alpha:1.0];
     cell.textLabel.textColor = [UIColor whiteColor];
     cell.detailTextLabel.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.6];
+    BOOL customLayout = self.musicLayout != YTMSettingsLayoutSystem;
+    UIColor *accent = customLayout ? YTMSettingsAccentColor() : UIColor.systemRedColor;
+    if (customLayout) {
+        cell.backgroundColor = YTMLayoutBackgroundColor(self.musicLayout);
+        cell.textLabel.font = YTMLayoutFont(self.musicLayout, 17, UIFontWeightSemibold, UIFontTextStyleBody);
+        cell.detailTextLabel.font = YTMLayoutFont(self.musicLayout, 13, UIFontWeightRegular, UIFontTextStyleFootnote);
+    }
     cell.imageView.image = nil;
+    cell.imageView.tintColor = accent;
     cell.accessoryType = UITableViewCellAccessoryNone;
 
     if (self.segmentedControl.selectedSegmentIndex == 0) {
@@ -326,6 +912,18 @@
             }
 
             UIImage *artwork = [[YTMOfflinePlayerManager sharedManager] artworkForAudioName:fileName];
+            if (customLayout && artwork.size.width > 0 && artwork.size.height > 0) {
+                UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(50, 50)];
+                artwork = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+                    [YTMLayoutSurfaceColor(self.musicLayout) setFill];
+                    UIRectFill(CGRectMake(0, 0, 50, 50));
+                    CGFloat scale = artwork.isSymbolImage ? 22 / MAX(artwork.size.width, artwork.size.height)
+                                                         : 50 / MIN(artwork.size.width, artwork.size.height);
+                    CGSize size = CGSizeMake(artwork.size.width * scale, artwork.size.height * scale);
+                    UIImage *image = artwork.isSymbolImage ? [artwork imageWithTintColor:accent] : artwork;
+                    [image drawInRect:CGRectMake((50 - size.width) / 2, (50 - size.height) / 2, size.width, size.height)];
+                }];
+            }
             cell.imageView.image = artwork;
             cell.imageView.contentMode = UIViewContentModeScaleAspectFill;
             cell.imageView.clipsToBounds = YES;
@@ -343,10 +941,12 @@
                 cell.accessoryType = isSelectedForDeletion ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
                 cell.tintColor = [UIColor systemRedColor];
             } else if (isCurrentPlaying) {
-                cell.textLabel.textColor = [UIColor systemRedColor];
-                cell.detailTextLabel.text = [NSString stringWithFormat:@"▶ NOW PLAYING • %@", cell.detailTextLabel.text ?: @"Offline Track"];
+                cell.textLabel.textColor = accent;
+                if (!customLayout) {
+                    cell.detailTextLabel.text = [NSString stringWithFormat:@"▶ NOW PLAYING • %@", cell.detailTextLabel.text ?: @"Offline Track"];
+                }
                 UIImageView *playingBadge = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"speaker.wave.3.fill"]];
-                playingBadge.tintColor = [UIColor systemRedColor];
+                playingBadge.tintColor = accent;
                 playingBadge.frame = CGRectMake(0, 0, 24, 24);
                 cell.accessoryView = playingBadge;
                 cell.accessoryType = UITableViewCellAccessoryNone;
@@ -355,8 +955,9 @@
                 cell.accessoryType = UITableViewCellAccessoryNone;
                 UIButton *addBtn = [UIButton buttonWithType:UIButtonTypeSystem];
                 addBtn.frame = CGRectMake(0, 0, 36, 36);
-                [addBtn setImage:[UIImage systemImageNamed:@"plus.circle.fill"] forState:UIControlStateNormal];
-                addBtn.tintColor = [UIColor systemRedColor];
+                [addBtn setImage:[UIImage systemImageNamed:customLayout ? @"ellipsis.circle" : @"plus.circle.fill"] forState:UIControlStateNormal];
+                addBtn.tintColor = accent;
+                addBtn.accessibilityLabel = @"Add to playlist";
                 addBtn.tag = indexPath.row;
                 [addBtn addTarget:self action:@selector(didTapAddTrackToPlaylistButton:) forControlEvents:UIControlEventTouchUpInside];
                 cell.accessoryView = addBtn;
@@ -437,6 +1038,12 @@
                 return;
             }
 
+            NSString *videoId = [YTMDownloadMetadata videoIdForFileName:fileName];
+            if (!videoId.length || (self.selectedPlaylistFilter && self.musicLayout != YTMSettingsLayoutSystem)) {
+                [self startLibraryPlaybackAtIndex:indexPath.row shuffle:NO];
+                return;
+            }
+
             YTMOfflinePlayerManager *manager = [YTMOfflinePlayerManager sharedManager];
 
             // If a song is currently playing, DO NOT change or restart the song! Just open the player!
@@ -447,7 +1054,6 @@
                 return;
             }
 
-            NSString *videoId = [YTMDownloadMetadata videoIdForFileName:fileName] ?: fileName;
             [UIViewController ytm_playVideoWithID:videoId fromSender:[tableView cellForRowAtIndexPath:indexPath]];
 
             [[YTMOfflinePlayerManager sharedManager] playPlaylist:self.audioFiles startIndex:indexPath.row];
@@ -463,6 +1069,8 @@
         if (indexPath.section == 1) {
             if (self.selectedPlaylistFilter != nil) {
                 self.selectedPlaylistFilter = nil;
+                [self updateDeleteSelectionButton];
+                [self rebuildLibraryFeature];
                 [self refreshAudioFiles];
                 [self.tableView reloadData];
             } else {
@@ -481,7 +1089,11 @@
             NSArray *playlists = [YTMDownloadMetadata allPlaylists];
             if (indexPath.row < playlists.count) {
                 NSString *pName = playlists[indexPath.row];
-                [self showPlaylistActionSheetForName:pName];
+                if (self.musicLayout == YTMSettingsLayoutSystem) {
+                    [self showPlaylistActionSheetForName:pName];
+                } else {
+                    [self openPlaylist:pName];
+                }
             }
         }
     }
@@ -493,7 +1105,18 @@
     if (self.isSelectingAudioFiles || indexPath.section != 0) return nil;
 
     if (self.segmentedControl.selectedSegmentIndex == 0) {
+        if (indexPath.row >= self.audioFiles.count) return nil;
         NSString *fileName = self.audioFiles[indexPath.row];
+        if (self.selectedPlaylistFilter && self.musicLayout != YTMSettingsLayoutSystem) {
+            NSString *playlist = self.selectedPlaylistFilter;
+            UIContextualAction *remove = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
+                title:@"Remove from playlist" handler:^(UIContextualAction *action, UIView *sourceView, void (^completion)(BOOL)) {
+                [YTMDownloadMetadata removeTrack:fileName fromPlaylist:playlist];
+                completion(YES);
+                [self reloadData];
+            }];
+            return [UISwipeActionsConfiguration configurationWithActions:@[remove]];
+        }
 
         UIContextualAction *deleteAction = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:LOC(@"DELETE") handler:^(UIContextualAction * _Nonnull action, __kindof UIView * _Nonnull sourceView, void (^ _Nonnull completionHandler)(BOOL)) {
             [self showDeleteAlertForFile:fileName indexPath:indexPath];
@@ -600,10 +1223,7 @@
     }]];
     
     [sheet addAction:[UIAlertAction actionWithTitle:@"View Tracks" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
-        self.selectedPlaylistFilter = pName;
-        self.segmentedControl.selectedSegmentIndex = 0;
-        [self refreshAudioFiles];
-        [self.tableView reloadData];
+        [self openPlaylist:pName];
     }]];
     
     [sheet addAction:[UIAlertAction actionWithTitle:@"Delete Playlist" style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull action) {

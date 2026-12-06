@@ -1,35 +1,33 @@
 #import "YTMUltimateSettingsController.h"
+#import "YTMSettingsAppearance.h"
+
+static NSString *YTMSettingsLayoutTitle(YTMSettingsLayout layout) {
+    switch (layout) {
+        case YTMSettingsLayoutStudio:
+            return LOC(@"Studio (Spotify-inspired)");
+        case YTMSettingsLayoutHiFi:
+            return LOC(@"Hi-Fi (TIDAL-inspired)");
+        case YTMSettingsLayoutSystem:
+            return LOC(@"System appearance");
+    }
+}
 
 @implementation YTMUltimateSettingsController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
 
-    UIBarButtonItem *closeButton = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"xmark"]
-                                                                    style:UIBarButtonItemStylePlain
-                                                                   target:self
-                                                                   action:@selector(closeButtonTapped:)]; 
+    self.navigationItem.title = self.title;
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:LOC(@"CLOSE")
+                                                                             style:UIBarButtonItemStylePlain
+                                                                            target:self
+                                                                            action:@selector(closeButtonTapped:)];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:LOC(@"APPLY")
+                                                                              style:UIBarButtonItemStyleDone
+                                                                             target:self
+                                                                             action:@selector(applyButtonTapped:)];
 
-    UIBarButtonItem *applyButton = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"checkmark"]
-                                                                    style:UIBarButtonItemStylePlain
-                                                                   target:self
-                                                                   action:@selector(applyButtonTapped:)]; 
-
-    self.navigationItem.leftBarButtonItem = closeButton;
-    self.navigationItem.rightBarButtonItem = applyButton;
-
-    self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
-    self.tableView.translatesAutoresizingMaskIntoConstraints = NO;
-    self.tableView.dataSource = self;
-    self.tableView.delegate = self;
-    [self.view addSubview:self.tableView];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [self.tableView.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
-        [self.tableView.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
-        [self.tableView.widthAnchor constraintEqualToAnchor:self.view.widthAnchor],
-        [self.tableView.heightAnchor constraintEqualToAnchor:self.view.heightAnchor]
-    ]];
+    self.tableView = YTMCreateSettingsTable(self);
 
     //Init isEnabled for first time
     NSMutableDictionary *YTMUltimateDict = [NSMutableDictionary dictionaryWithDictionary:[[NSUserDefaults standardUserDefaults] dictionaryForKey:@"YTMUltimate"]];
@@ -50,7 +48,9 @@
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return section == 3 ? LOC(@"LINKS") : nil;
+    if (section == 1) return LOC(@"SETTINGS");
+    if (section == 3) return LOC(@"LINKS");
+    return nil;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
@@ -75,7 +75,7 @@
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section{
     switch (section) {
         case 0:
-            return 1;
+            return 2;
         case 1:
             return 5;
         case 2:
@@ -88,80 +88,64 @@
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"cell"];
-    if (cell == nil) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"cell"];
-    }
-
-    else {
-        for (UIView *subview in cell.contentView.subviews) {
-            [subview removeFromSuperview];
-        }
-    }
-
+    UITableViewCell *cell = [[YTMSettingsCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     NSMutableDictionary *YTMUltimateDict = [NSMutableDictionary dictionaryWithDictionary:[[NSUserDefaults standardUserDefaults] dictionaryForKey:@"YTMUltimate"]];
 
     if (indexPath.section == 0) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"masterSection"];
+        if (indexPath.row == 1) {
+            cell.textLabel.text = LOC(@"App layout");
+            cell.detailTextLabel.text = YTMSettingsLayoutTitle(YTMCurrentSettingsLayout());
+            cell.imageView.image = YTMSettingsBadge(@"square.grid.2x2", YTMSettingsAccentColor());
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            return cell;
+        }
 
         cell.textLabel.text = LOC(@"ENABLED");
-        cell.textLabel.adjustsFontSizeToFitWidth = YES;
-        cell.textLabel.textColor = [UIColor colorWithRed:230/255.0 green:75/255.0 blue:75/255.0 alpha:255/255.0];
-        cell.imageView.image = [UIImage systemImageNamed:@"power"];
-        cell.imageView.tintColor = [UIColor colorWithRed:230/255.0 green:75/255.0 blue:75/255.0 alpha:255/255.0];
+        cell.imageView.image = YTMSettingsBadge(@"power", YTMSettingsAccentColor());
 
-        ABCSwitch *masterSwitch = [[NSClassFromString(@"ABCSwitch") alloc] init];
-        masterSwitch.onTintColor = [UIColor colorWithRed:230/255.0 green:75/255.0 blue:75/255.0 alpha:255/255.0];
+        UISwitch *masterSwitch = YTMSettingsSwitch(cell.textLabel.text, [YTMUltimateDict[@"YTMUltimateIsEnabled"] boolValue]);
         [masterSwitch addTarget:self action:@selector(toggleMasterSwitch:) forControlEvents:UIControlEventValueChanged];
-        masterSwitch.on = [YTMUltimateDict[@"YTMUltimateIsEnabled"] boolValue];
         cell.accessoryView = masterSwitch;
 
         return cell;
     }
 
     if (indexPath.section == 1) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"settingsSection"];
-
         NSArray *settingsData = @[
-            @{@"title": LOC(@"PREMIUM_SETTINGS"), @"image": @"flame"},
-            @{@"title": LOC(@"PLAYER_SETTINGS"), @"image": @"play.rectangle"},
-            @{@"title": LOC(@"THEME_SETTINGS"), @"image": @"paintbrush"},
-            @{@"title": LOC(@"NAVBAR_SETTINGS"), @"image": @"sidebar.trailing"},
-            @{@"title": LOC(@"TABBAR_SETTINGS"), @"image": @"dock.rectangle"}
+            @{@"title": LOC(@"PREMIUM_SETTINGS"), @"image": @"flame", @"tint": UIColor.systemOrangeColor},
+            @{@"title": LOC(@"PLAYER_SETTINGS"), @"image": @"play.rectangle", @"tint": UIColor.systemBlueColor},
+            @{@"title": LOC(@"THEME_SETTINGS"), @"image": @"paintbrush", @"tint": UIColor.systemPurpleColor},
+            @{@"title": LOC(@"NAVBAR_SETTINGS"), @"image": @"sidebar.trailing", @"tint": UIColor.systemTealColor},
+            @{@"title": LOC(@"TABBAR_SETTINGS"), @"image": @"dock.rectangle", @"tint": UIColor.systemIndigoColor}
         ];
 
         NSDictionary *settingData = settingsData[indexPath.row];
 
         cell.textLabel.text = settingData[@"title"];
-        cell.detailTextLabel.numberOfLines = 0;
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        cell.imageView.image = [UIImage systemImageNamed:settingData[@"image"]];
+        cell.imageView.image = YTMSettingsBadge(settingData[@"image"], settingData[@"tint"]);
 
         return cell;
     }
 
     if (indexPath.section == 2) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"cacheSection"];
-
         cell.textLabel.text = LOC(@"CLEAR_CACHE");
 
         UILabel *cache = [[UILabel alloc] init];
         cache.text = [self getCacheSize];
         cache.textColor = [UIColor secondaryLabelColor];
-        cache.font = [UIFont systemFontOfSize:16];
+        cache.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+        cache.adjustsFontForContentSizeCategory = YES;
         cache.textAlignment = NSTextAlignmentRight;
         [cache sizeToFit];
 
         cell.accessoryView = cache;
-        cell.imageView.image = [UIImage systemImageNamed:@"trash"];
-        cell.imageView.tintColor = [UIColor redColor];
+        cell.imageView.image = YTMSettingsBadge(@"trash", YTMSettingsAccentColor());
 
         return cell;
     }
 
     if (indexPath.section == 3) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"linkSection"];
-
         NSArray *settingsData = @[
             @{@"text": [NSString stringWithFormat:LOC(@"TWITTER"), @"Ginsu"],  @"detail": LOC(@"TWITTER_DESC"), @"image": @"ginsu-24@2x"},
             @{@"text": [NSString stringWithFormat:LOC(@"TWITTER"), @"Dayanch96"], @"detail": LOC(@"TWITTER_DESC"), @"image": @"dayanch96-24@2x"},
@@ -173,9 +157,8 @@
 
         cell.textLabel.text = settingData[@"text"];
         cell.textLabel.textColor = [UIColor systemBlueColor];
-        cell.textLabel.adjustsFontSizeToFitWidth = YES;
+
         cell.detailTextLabel.text = settingData[@"detail"];
-        cell.detailTextLabel.numberOfLines = 0;
 
         UIImage *image = [UIImage imageWithContentsOfFile:[NSBundle.ytmu_defaultBundle pathForResource:settingData[@"image"] ofType:@"png" inDirectory:@"icons"]];
         cell.imageView.image = [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
@@ -206,10 +189,13 @@
 
 #pragma mark - UITableViewDelegate
 - (BOOL)tableView:(UITableView *)tableView shouldHighlightRowAtIndexPath:(NSIndexPath *)indexPath {
-    return indexPath.section == 0 ? NO : YES;
+    return indexPath.section != 0 || indexPath.row == 1;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == 0 && indexPath.row == 1) {
+        [self showLayoutPickerForCell:[tableView cellForRowAtIndexPath:indexPath]];
+    }
     if (indexPath.section == 1) {
         NSArray *controllers = @[[PremiumSettingsController class],
                                  [PlayerSettingsController class],
@@ -255,6 +241,32 @@
     }
 
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+}
+
+- (void)showLayoutPickerForCell:(UITableViewCell *)cell {
+    UIAlertController *picker = [UIAlertController alertControllerWithTitle:LOC(@"App layout")
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+
+    const YTMSettingsLayout layouts[] = { YTMSettingsLayoutSystem, YTMSettingsLayoutStudio, YTMSettingsLayoutHiFi };
+    for (NSUInteger index = 0; index < sizeof(layouts) / sizeof(layouts[0]); index++) {
+        YTMSettingsLayout layout = layouts[index];
+        UIAlertAction *action = [UIAlertAction actionWithTitle:YTMSettingsLayoutTitle(layout)
+                                                         style:UIAlertActionStyleDefault
+                                                       handler:^(UIAlertAction *selectedAction) {
+            if (YTMCurrentSettingsLayout() == layout) return;
+
+            YTMSetSettingsLayout(layout);
+            [self.tableView removeFromSuperview];
+            self.tableView = YTMCreateSettingsTable(self);
+        }];
+        [picker addAction:action];
+    }
+    [picker addAction:[UIAlertAction actionWithTitle:LOC(@"CANCEL") style:UIAlertActionStyleCancel handler:nil]];
+
+    picker.popoverPresentationController.sourceView = cell;
+    picker.popoverPresentationController.sourceRect = cell.bounds;
+    [self presentViewController:picker animated:YES completion:nil];
 }
 
 #pragma mark - Nav bar stuff

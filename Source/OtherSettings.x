@@ -1,3 +1,4 @@
+#import "Prefs/YTMSettingsAppearance.h"
 #import "Headers/YTPivotBarItemView.h"
 #import "Headers/YTIPivotBarRenderer.h"
 #import "Headers/YTMWatchViewController.h"
@@ -46,6 +47,11 @@ static BOOL YTMU(NSString *key) {
     if (YTMU(@"YTMUltimateIsEnabled") && YTMU(@"noTabBarLabels")) {
         [self.navigationButton setTitle:@"" forState:UIControlStateNormal];
         [self.navigationButton setSizeWithPaddingAndInsets:NO];
+    } else if (YTMU(@"YTMUltimateIsEnabled")) {
+        YTMSettingsLayout layout = YTMCurrentSettingsLayout();
+        if (layout != YTMSettingsLayoutSystem) {
+            self.navigationButton.titleLabel.font = YTMLayoutFont(layout, 11, UIFontWeightSemibold, UIFontTextStyleCaption2);
+        }
     }
 }
 %end

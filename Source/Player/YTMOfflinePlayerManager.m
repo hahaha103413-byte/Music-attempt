@@ -95,6 +95,12 @@ BOOL gIsOfflineUpdatingNowPlayingInfo = NO;
 
 #pragma mark - Playback Controls
 
+static NSString * const YTMRecentDownloadsKey = @"YTMusicUltimateRecentDownloads";
+
+- (NSArray<NSString *> *)recentlyPlayedFiles {
+    return [NSUserDefaults.standardUserDefaults stringArrayForKey:YTMRecentDownloadsKey] ?: @[];
+}
+
 - (void)playPlaylist:(NSArray<NSString *> *)playlist startIndex:(NSInteger)index {
     if (!playlist || playlist.count == 0) return;
     
@@ -163,6 +169,12 @@ BOOL gIsOfflineUpdatingNowPlayingInfo = NO;
     
     [self updateNowPlayingInfo];
     
+    NSMutableArray<NSString *> *recent = [self.recentlyPlayedFiles mutableCopy];
+    [recent removeObject:self.currentFileName];
+    [recent insertObject:self.currentFileName atIndex:0];
+    if (recent.count > 20) [recent removeObjectsInRange:NSMakeRange(20, recent.count - 20)];
+    [NSUserDefaults.standardUserDefaults setObject:recent forKey:YTMRecentDownloadsKey];
+
     [[NSNotificationCenter defaultCenter] postNotificationName:YTMOfflinePlayerTrackDidChangeNotification object:self];
     [[NSNotificationCenter defaultCenter] postNotificationName:YTMOfflinePlayerStateDidChangeNotification object:self];
 }

@@ -1,8 +1,13 @@
 #import <UIKit/UIKit.h>
+#import "Prefs/YTMSettingsAppearance.h"
 
 static BOOL YTMU(NSString *key) {
     NSDictionary *YTMUltimateDict = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"YTMUltimate"];
     return [YTMUltimateDict[key] boolValue];
+}
+
+static YTMSettingsLayout nativeMusicLayout(void) {
+    return YTMU(@"YTMUltimateIsEnabled") ? YTMCurrentSettingsLayout() : YTMSettingsLayoutSystem;
 }
 
 static BOOL isOLEDTheme(void) {
@@ -70,15 +75,27 @@ static BOOL isLowContrast() {
 %end
 
 %hook YTMPlayerPageColorScheme
-- (UIColor *)backgroundColor { return isOLEDTheme() ? [UIColor blackColor] : %orig; }
+- (UIColor *)backgroundColor {
+    YTMSettingsLayout layout = nativeMusicLayout();
+    if (layout != YTMSettingsLayoutSystem) return YTMLayoutBackgroundColor(layout);
+    return isOLEDTheme() ? UIColor.blackColor : %orig;
+}
 - (UIColor *)expandedTabsBackgroundColor { return isOLEDTheme() ? [UIColor blackColor] : %orig; }
-- (UIColor *)miniPlayerColor { return isOLEDTheme() ? [UIColor blackColor] : %orig; }
+- (UIColor *)miniPlayerColor {
+    YTMSettingsLayout layout = nativeMusicLayout();
+    if (layout != YTMSettingsLayoutSystem) return YTMLayoutSurfaceColor(layout);
+    return isOLEDTheme() ? UIColor.blackColor : %orig;
+}
 - (UIColor *)expandedTabViewColor { return isOLEDTheme() ? [UIColor blackColor] : %orig; }
 - (UIColor *)overlayButtonColor { return isOLEDTheme() ? [UIColor blackColor] : %orig; }
 - (UIColor *)overlayErrorBackgroundColor { return isOLEDTheme() ? [UIColor blackColor] : %orig; }
 - (UIColor *)AVSwitchBackgroundColor { return isOLEDTheme() ? [UIColor blackColor] : %orig; }
 - (UIColor *)AVSwitchActiveModeColor { return isOLEDTheme() ? [[UIColor whiteColor] colorWithAlphaComponent:0.1] : %orig; }
-- (UIColor *)queueBackgroundColor { return isOLEDTheme() ? [UIColor blackColor] : %orig; }
+- (UIColor *)queueBackgroundColor {
+    YTMSettingsLayout layout = nativeMusicLayout();
+    if (layout != YTMSettingsLayoutSystem) return YTMLayoutBackgroundColor(layout);
+    return isOLEDTheme() ? UIColor.blackColor : %orig;
+}
 - (UIColor *)queueCurrentlyPlayingColor { return isOLEDTheme() ? [[UIColor whiteColor] colorWithAlphaComponent:0.1] : %orig; }
 
 - (BOOL)gradientBackgroundEnabled { return isOLEDTheme() ? NO : %orig; }
@@ -87,7 +104,12 @@ static BOOL isLowContrast() {
 %hook YTPivotBarView
 - (UIView *)contentView {
     UIView *orig = %orig;
-    if (isOLEDTheme()) orig.backgroundColor = [UIColor blackColor];
+    YTMSettingsLayout layout = nativeMusicLayout();
+    if (layout != YTMSettingsLayoutSystem && orig.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark) {
+        orig.backgroundColor = YTMLayoutSurfaceColor(layout);
+    } else if (isOLEDTheme()) {
+        orig.backgroundColor = UIColor.blackColor;
+    }
     return orig;
 }
 %end
@@ -97,10 +119,15 @@ static BOOL isLowContrast() {
 
 %hook YTLightweightBrowseBackgroundView
 - (UIImageView *)imageView {
+    YTMSettingsLayout layout = nativeMusicLayout();
+    if (layout != YTMSettingsLayoutSystem && self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark) {
+        self.backgroundColor = YTMLayoutBackgroundColor(layout);
+        return %orig;
+    }
     if (!isOLEDTheme()) {
         return %orig;
     }
-    
+
     self.backgroundColor = [UIColor blackColor];
     return nil;
 }
