@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "Music-attempt Demo",
+  "tracks": [
+    {
+      "title": "Module Import Test Tone",
+      "artist": "Music-attempt",
+      "url": "https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.1.0/module-demo-tone.mp3"
+    }
+  ]
+}

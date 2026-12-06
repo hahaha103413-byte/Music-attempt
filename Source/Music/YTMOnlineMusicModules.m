@@ -1,4 +1,8 @@
 #import "YTMOnlineMusicModules.h"
+#import <CommonCrypto/CommonDigest.h>
+#if defined(MUSIC_ATTEMPT_STANDALONE)
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#endif
 
 static NSString * const YTMOnlineModulesKey = @"YTMusicUltimateOnlineMusicModules";
 static const int64_t YTMManifestByteLimit = 512 * 1024;
@@ -96,7 +100,9 @@ static NSString *YTMEightSpineName(NSString *provider) {
 
 static NSString *YTMEightSpineProvider(NSData *data) {
     if (!data) return nil;
-    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    NSString *text = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
+                      stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([text hasPrefix:@"\uFEFF"]) text = [[text substringFromIndex:1] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if ([text hasPrefix:@"export const CERBERUS_MODULE_CODE = `"] &&
         ([text containsString:@"id: 'cerberus'"] || [text containsString:@"id: \"cerberus\""])) return @"cerberus";
     if ([text hasPrefix:@"export const QOBUZ_MODULE_CODE = `"] &&
@@ -226,6 +232,100 @@ static NSArray<NSDictionary *> *YTMOnlineModuleRecords(void) {
     return [NSUserDefaults.standardUserDefaults arrayForKey:YTMOnlineModulesKey] ?: @[];
 }
 
+static NSURL *YTMModuleLocation(NSString *identity) {
+    if (![identity hasPrefix:@"local:"]) return YTMModuleHTTPSURL(identity);
+    NSString *digest = [identity substringFromIndex:6];
+    NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"];
+    if (digest.length != 64 || [digest rangeOfCharacterFromSet:hex.invertedSet].location != NSNotFound) return nil;
+
+    NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+    return [[support URLByAppendingPathComponent:@"MusicAttemptModules" isDirectory:YES] URLByAppendingPathComponent:digest];
+}
+
+static BOOL YTMRegisterModule(NSDictionary *catalog, NSString *identity) {
+    NSMutableArray *records = [YTMOnlineModuleRecords() mutableCopy];
+    NSUInteger index = [records indexOfObjectPassingTest:^BOOL(NSDictionary *record, NSUInteger idx, BOOL *stop) {
+        return [record[@"link"] isEqualToString:identity];
+    }];
+    NSDictionary *record = @{ @"name": catalog[@"name"], @"link": identity, @"provider": catalog[@"provider"] ?: @"" };
+    if (index != NSNotFound) records[index] = record;
+    else if (records.count < 30) [records addObject:record];
+    else return NO;
+    [NSUserDefaults.standardUserDefaults setObject:records forKey:YTMOnlineModulesKey];
+    return YES;
+}
+
+typedef void (^YTMModuleFileResult)(NSString *name, NSString *error);
+
+static void YTMInstallModuleFile(NSURL *file, YTMModuleFileResult completion) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL scoped = [file startAccessingSecurityScopedResource];
+        NSError *readError = nil;
+        NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:file error:&readError];
+        NSData *data = [handle readDataUpToLength:(NSUInteger)YTMManifestByteLimit + 1 error:&readError];
+        [handle closeFile];
+        if (scoped) [file stopAccessingSecurityScopedResource];
+        NSDictionary *catalog = data.length > 0 && data.length <= YTMManifestByteLimit ? YTMParseModule(data) : nil;
+        if (!catalog) {
+            NSString *error = readError.localizedDescription ?: @"Choose a valid JSON, Cerberus, or Qobuz module file up to 512 KiB.";
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, error); });
+            return;
+        }
+
+        unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+        CC_SHA256(data.bytes, (CC_LONG)data.length, hash);
+        NSMutableString *identity = [NSMutableString stringWithString:@"local:"];
+        for (NSUInteger i = 0; i < sizeof(hash); i++) [identity appendFormat:@"%02x", hash[i]];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSURL *destination = YTMModuleLocation(identity);
+            NSFileManager *manager = NSFileManager.defaultManager;
+            BOOL exists = [manager fileExistsAtPath:destination.path];
+            NSError *error = nil;
+            if (!exists && (![manager createDirectoryAtURL:destination.URLByDeletingLastPathComponent
+                                withIntermediateDirectories:YES attributes:nil error:&error] ||
+                            ![data writeToURL:destination options:NSDataWritingAtomic error:&error])) {
+                completion(nil, error.localizedDescription ?: @"Couldn't save the module file.");
+                return;
+            }
+            if (!YTMRegisterModule(catalog, identity)) {
+                if (!exists) [manager removeItemAtURL:destination error:nil];
+                completion(nil, @"Remove a module before installing another.");
+                return;
+            }
+            completion(catalog[@"name"], nil);
+        });
+    });
+}
+
+@interface YTMModuleDocumentPicker : UIDocumentPickerViewController <UIDocumentPickerDelegate>
+@property (nonatomic, copy) YTMModuleFileResult result;
+@end
+
+@implementation YTMModuleDocumentPicker
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    YTMModuleFileResult result = self.result;
+    self.result = nil;
+    NSURL *file = urls.firstObject;
+    if (!file || !result) return;
+    void (^install)(void) = ^{ YTMInstallModuleFile(file, result); };
+    if (self.presentingViewController) [self dismissViewControllerAnimated:YES completion:install];
+    else install();
+}
+
+@end
+
+UIViewController *YTMModuleFilePicker(void (^completion)(NSString *name, NSString *error)) {
+#if defined(MUSIC_ATTEMPT_STANDALONE)
+    YTMModuleDocumentPicker *picker = [[YTMModuleDocumentPicker alloc] initForOpeningContentTypes:@[UTTypeData] asCopy:YES];
+#else
+    YTMModuleDocumentPicker *picker = [[YTMModuleDocumentPicker alloc] initWithDocumentTypes:@[@"public.data"] inMode:UIDocumentPickerModeImport];
+#endif
+    picker.delegate = picker;
+    picker.result = completion;
+    return picker;
+}
+
 void YTMInstallOnlineMusicModule(NSString *link, void (^completion)(NSString *name, NSString *error)) {
     NSURL *url = YTMModuleHTTPSURL([link stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]);
     if (!url) {
@@ -235,7 +335,9 @@ void YTMInstallOnlineMusicModule(NSString *link, void (^completion)(NSString *na
     if (YTMIsEightSpineDirectory(url)) {
         NSMutableArray *records = [YTMOnlineModuleRecords() mutableCopy];
         [records filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *record, NSDictionary *bindings) {
-            return !YTMEightSpineName(record[@"provider"]);
+            NSString *provider = record[@"provider"];
+            NSString *link = [NSString stringWithFormat:@"https://raw.githubusercontent.com/Jawsh777/8spine-modules/99dda6b2a57e6c076705802b2d595f97b05dbe0f/dist/%@.8spine", provider];
+            return ![record[@"link"] isEqualToString:link];
         }]];
         if (records.count > 28) {
             completion(nil, @"Remove two modules before adding the 8Spine directory.");
@@ -254,21 +356,11 @@ void YTMInstallOnlineMusicModule(NSString *link, void (^completion)(NSString *na
             completion(nil, error);
             return;
         }
-        NSMutableArray *records = [YTMOnlineModuleRecords() mutableCopy];
-        NSUInteger index = [records indexOfObjectPassingTest:^BOOL(NSDictionary *record, NSUInteger idx, BOOL *stop) {
-            return [record[@"link"] isEqualToString:url.absoluteString];
-        }];
-        NSDictionary *record = @{ @"name": catalog[@"name"], @"link": url.absoluteString, @"provider": catalog[@"provider"] ?: @"" };
-        if (index != NSNotFound) {
-            records[index] = record;
-        } else if (records.count < 30) {
-            [records addObject:record];
-        } else {
-            completion(nil, @"Remove an installed module before adding another.");
+        if (!YTMRegisterModule(catalog, url.absoluteString)) {
+            completion(nil, @"Remove a module before installing another.");
             return;
         }
-        [NSUserDefaults.standardUserDefaults setObject:records forKey:YTMOnlineModulesKey];
-        completion(record[@"name"], nil);
+        completion(catalog[@"name"], nil);
     });
 }
 
@@ -318,6 +410,7 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
 
 @interface YTMOnlineCatalogController : UITableViewController <UISearchResultsUpdating, UISearchBarDelegate>
 @property (nonatomic, strong) NSURL *link;
+@property (nonatomic, copy) NSString *identity;
 @property (nonatomic, copy) NSString *provider;
 @property (nonatomic, copy) YTMMusicSourceSelection selection;
 @property (nonatomic, copy) NSArray<NSDictionary *> *tracks;
@@ -331,8 +424,8 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
     [super viewDidLoad];
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose
                                                                                        target:self action:@selector(close)];
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Remove" style:UIBarButtonItemStylePlain
-                                                                             target:self action:@selector(confirmRemoval)];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Options" style:UIBarButtonItemStylePlain
+                                                                             target:self action:@selector(showModuleOptions:)];
     UISearchController *search = [[UISearchController alloc] initWithSearchResultsController:nil];
     search.obscuresBackgroundDuringPresentation = NO;
     search.searchResultsUpdater = self;
@@ -362,6 +455,17 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
 }
 
 - (void)loadCatalog {
+    if (self.link.isFileURL) {
+        NSData *bytes = [NSData dataWithContentsOfURL:self.link];
+        NSDictionary *catalog = bytes.length <= YTMManifestByteLimit ? YTMParseModule(bytes) : nil;
+        if (!catalog) {
+            [self setStatus:@"Couldn't read the installed module file."];
+            return;
+        }
+        self.tracks = catalog[@"tracks"];
+        [self updateSearchResultsForSearchController:self.navigationItem.searchController];
+        return;
+    }
     [self setStatus:@"Loading module…"];
     __weak typeof(self) weakSelf = self;
     self.request = YTMFetchModule(self.link, ^(NSDictionary *catalog, NSString *error) {
@@ -501,6 +605,72 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
     [self finishSelection:@[]];
 }
 
+- (void)showModuleOptions:(UIBarButtonItem *)sender {
+    if (self.request) return;
+    UIAlertController *menu = [UIAlertController alertControllerWithTitle:self.title message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Save Module File" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [self exportModuleFile];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Remove module" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        [self confirmRemoval];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    menu.popoverPresentationController.barButtonItem = sender;
+    [self presentViewController:menu animated:YES completion:nil];
+}
+
+- (void)exportModuleFile {
+    if (self.link.isFileURL) {
+        [self shareModuleData:[NSData dataWithContentsOfURL:self.link]];
+        return;
+    }
+
+    self.navigationItem.prompt = @"Preparing module file…";
+    self.navigationItem.rightBarButtonItem.enabled = NO;
+    __weak typeof(self) weakSelf = self;
+    self.request = YTMStartModuleDownload(self.link, YTMManifestByteLimit, ^(NSURL *file, NSString *error) {
+        NSData *data = file ? [NSData dataWithContentsOfURL:file] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self || !self.request) return;
+            self.request = nil;
+            self.navigationItem.prompt = nil;
+            self.navigationItem.rightBarButtonItem.enabled = YES;
+            if (data) [self shareModuleData:data];
+            else [self showDownloadError:error ?: @"Couldn't retrieve the module file."];
+        });
+    });
+}
+
+- (void)shareModuleData:(NSData *)data {
+    NSDictionary *catalog = data.length <= YTMManifestByteLimit ? YTMParseModule(data) : nil;
+    if (!catalog) {
+        [self showDownloadError:@"Couldn't export a valid module file."];
+        return;
+    }
+
+    NSCharacterSet *unsafe = [[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-"] invertedSet];
+    NSString *name = [[catalog[@"name"] componentsSeparatedByCharactersInSet:unsafe] componentsJoinedByString:@"_"];
+    name = [name stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" _-"]];
+    NSString *extension = [catalog[@"provider"] length] ? @"8spine" : @"json";
+    NSURL *folder = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
+    NSURL *file = [folder URLByAppendingPathComponent:[(name.length ? name : @"music-module") stringByAppendingPathExtension:extension]];
+    NSError *error = nil;
+    NSFileManager *manager = NSFileManager.defaultManager;
+    if (![manager createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:&error] ||
+        ![data writeToURL:file options:NSDataWritingAtomic error:&error]) {
+        [manager removeItemAtURL:folder error:nil];
+        [self showDownloadError:error.localizedDescription ?: @"Couldn't prepare the module file."];
+        return;
+    }
+    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
+    share.popoverPresentationController.barButtonItem = self.navigationItem.rightBarButtonItem;
+    share.completionWithItemsHandler = ^(UIActivityType type, BOOL completed, NSArray *items, NSError *shareError) {
+        [manager removeItemAtURL:folder error:nil];
+    };
+    [self presentViewController:share animated:YES completion:nil];
+}
+
 - (void)confirmRemoval {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Remove this module?"
                                                                     message:@"Tracks you already imported will stay in Downloads."
@@ -509,9 +679,10 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
     [alert addAction:[UIAlertAction actionWithTitle:@"Remove" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         NSMutableArray *records = [YTMOnlineModuleRecords() mutableCopy];
         [records filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *record, NSDictionary *bindings) {
-            return ![record[@"link"] isEqualToString:self.link.absoluteString];
+            return ![record[@"link"] isEqualToString:self.identity];
         }]];
         [NSUserDefaults.standardUserDefaults setObject:records forKey:YTMOnlineModulesKey];
+        if (self.link.isFileURL) [NSFileManager.defaultManager removeItemAtURL:self.link error:nil];
         [self close];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -522,6 +693,7 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
 @interface YTMOnlineMusicSource : NSObject <YTMMusicSource>
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic, strong) NSURL *link;
+@property (nonatomic, copy) NSString *identity;
 @property (nonatomic, copy) NSString *provider;
 @end
 
@@ -531,6 +703,7 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
     YTMOnlineCatalogController *catalog = [[YTMOnlineCatalogController alloc] initWithStyle:UITableViewStyleInsetGrouped];
     catalog.title = self.title;
     catalog.link = self.link;
+    catalog.identity = self.identity;
     catalog.provider = self.provider;
     catalog.selection = selection;
     return [[UINavigationController alloc] initWithRootViewController:catalog];
@@ -542,12 +715,14 @@ NSArray<id<YTMMusicSource>> *YTMInstalledOnlineMusicSources(void) {
     NSMutableArray *sources = [NSMutableArray array];
     for (NSDictionary *record in YTMOnlineModuleRecords()) {
         if (![record isKindOfClass:NSDictionary.class]) continue;
-        NSURL *link = YTMModuleHTTPSURL(record[@"link"]);
+        NSString *identity = YTMModuleText(record[@"link"], 4096);
+        NSURL *link = YTMModuleLocation(identity);
         NSString *title = YTMModuleText(record[@"name"], 80);
         if (!link || !title.length) continue;
         YTMOnlineMusicSource *source = [[YTMOnlineMusicSource alloc] init];
         source.title = title;
         source.link = link;
+        source.identity = identity;
         source.provider = YTMEightSpineName(record[@"provider"]) ? record[@"provider"] : @"";
         [sources addObject:source];
     }

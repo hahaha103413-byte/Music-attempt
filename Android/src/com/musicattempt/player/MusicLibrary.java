@@ -11,11 +11,15 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -115,18 +119,87 @@ final class MusicLibrary {
     }
 
     synchronized void installModule(URI link, ModuleCatalog catalog) throws IOException {
+        registerModule(new Module(catalog.name, link.toString(), catalog.provider));
+    }
+
+    private void registerModule(Module module) throws IOException {
         List<Module> entries = modules();
-        entries.removeIf(m -> m.link.equals(link.toString()));
+        entries.removeIf(m -> m.link.equals(module.link));
         if (entries.size() >= 30) throw new IOException("Remove a module before installing another.");
-        entries.add(new Module(catalog.name, link.toString(), catalog.provider));
+        entries.add(module);
         saveModules(entries);
+    }
+
+    ModuleCatalog installModuleFile(Uri uri) throws IOException {
+        byte[] bytes;
+        try (InputStream input = context.getContentResolver().openInputStream(uri)) {
+            if (input == null) throw new IOException("Couldn't read the selected module file.");
+            bytes = readModuleBytes(input);
+        }
+        ModuleCatalog catalog = ModuleCatalog.parseModule(bytes, "");
+        String identity = "local:" + digest(bytes);
+        synchronized (this) {
+            File file = localModuleFile(identity);
+            File folder = file.getParentFile();
+            if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("Couldn't create module storage.");
+            boolean created = !file.isFile();
+            if (created) {
+                File pending = File.createTempFile("module-", ".tmp", folder);
+                try {
+                    try (FileOutputStream output = new FileOutputStream(pending)) { output.write(bytes); }
+                    if (!pending.renameTo(file)) throw new IOException("Couldn't save the module file.");
+                } finally { pending.delete(); }
+            }
+            try {
+                registerModule(new Module(catalog.name, identity, catalog.provider));
+            } catch (IOException error) {
+                if (created) file.delete();
+                throw error;
+            }
+        }
+        return catalog;
+    }
+
+    byte[] moduleBytes(Module module) throws IOException {
+        if (!module.link.startsWith("local:")) return ModuleCatalog.fetchBytes(ModuleCatalog.https(module.link));
+        try (InputStream input = new FileInputStream(localModuleFile(module.link))) {
+            return readModuleBytes(input);
+        }
+    }
+
+    ModuleCatalog openModule(Module module) throws IOException {
+        if (!module.provider.isEmpty()) return ModuleCatalog.eightSpine(module.provider);
+        return ModuleCatalog.parseModule(moduleBytes(module), module.link);
+    }
+
+    private File localModuleFile(String identity) throws IOException {
+        if (!identity.matches("local:[0-9a-f]{64}")) throw new IOException("Invalid local module.");
+        return new File(new File(context.getFilesDir(), "modules"), identity.substring(6));
+    }
+
+    private static byte[] readModuleBytes(InputStream input) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        ModuleCatalog.copy(input, bytes, ModuleCatalog.MANIFEST_LIMIT);
+        return bytes.toByteArray();
+    }
+
+    private static String digest(byte[] bytes) {
+        try {
+            StringBuilder value = new StringBuilder(64);
+            for (byte b : MessageDigest.getInstance("SHA-256").digest(bytes)) {
+                value.append(Character.forDigit((b >>> 4) & 15, 16)).append(Character.forDigit(b & 15, 16));
+            }
+            return value.toString();
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
     }
 
     synchronized void installEightSpineDirectory() throws IOException {
         List<Module> entries = modules();
         String cerberus = EightSpine.sourceLink(EightSpine.CERBERUS);
         String qobuz = EightSpine.sourceLink(EightSpine.QOBUZ);
-        entries.removeIf(item -> EightSpine.CERBERUS.equals(item.provider) || EightSpine.QOBUZ.equals(item.provider));
+        entries.removeIf(item -> item.link.equals(cerberus) || item.link.equals(qobuz));
         if (entries.size() > 28) throw new IOException("Remove two modules before adding the 8Spine directory.");
         entries.add(new Module(EightSpine.name(EightSpine.CERBERUS), cerberus, EightSpine.CERBERUS));
         entries.add(new Module(EightSpine.name(EightSpine.QOBUZ), qobuz, EightSpine.QOBUZ));
@@ -137,6 +210,7 @@ final class MusicLibrary {
         List<Module> entries = modules();
         entries.removeIf(m -> m.link.equals(link));
         saveModules(entries);
+        if (link.startsWith("local:")) localModuleFile(link).delete();
     }
 
     private void saveModules(List<Module> entries) throws IOException {

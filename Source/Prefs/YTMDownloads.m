@@ -368,6 +368,18 @@
     [chooser addAction:[UIAlertAction actionWithTitle:@"Add Module Link" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         [weakSelf promptForMusicModuleLink];
     }]];
+    [chooser addAction:[UIAlertAction actionWithTitle:@"Import Module File" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        UIViewController *picker = YTMModuleFilePicker(^(NSString *name, NSString *error) {
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self.view.window || self.presentedViewController) return;
+            NSString *message = error ?: [NSString stringWithFormat:@"%@ is available in Music sources.", name];
+            UIAlertController *result = [UIAlertController alertControllerWithTitle:error ? @"Couldn't import module" : @"Module installed"
+                                                                            message:message preferredStyle:UIAlertControllerStyleAlert];
+            [result addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:result animated:YES completion:nil];
+        });
+        [weakSelf presentViewController:picker animated:YES completion:nil];
+    }]];
     [chooser addAction:[UIAlertAction actionWithTitle:LOC(@"CANCEL") style:UIAlertActionStyleCancel handler:nil]];
     chooser.popoverPresentationController.sourceView = sender;
     chooser.popoverPresentationController.sourceRect = sender.bounds;

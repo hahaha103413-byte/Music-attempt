@@ -32,7 +32,11 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -48,6 +52,8 @@ public final class MainActivity extends Activity {
     private static final int TEXT = Color.rgb(241, 248, 244);
     private static final int MUTED = Color.rgb(166, 187, 176);
     private static final int FILES_REQUEST = 10;
+    private static final int MODULE_FILE_REQUEST = 11;
+    private static final int SAVE_MODULE_REQUEST = 12;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -62,6 +68,7 @@ public final class MainActivity extends Activity {
     private String openedPlaylist, openedModule;
     private static final int CATALOG_PAGE_SIZE = 60;
     private boolean sorted;
+    private String pendingModuleExport;
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder service) {
@@ -84,6 +91,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         library = MusicLibrary.get(this);
+        pendingModuleExport = saved == null ? null : saved.getString("moduleExport");
         root = column();
         root.setBackgroundColor(BACKGROUND);
         if (Build.VERSION.SDK_INT >= 30) {
@@ -128,6 +136,11 @@ public final class MainActivity extends Activity {
         }
         root.addView(tabs);
         navigate("Library");
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString("moduleExport", pendingModuleExport);
     }
 
     @Override protected void onStart() {
@@ -217,10 +230,11 @@ public final class MainActivity extends Activity {
 
     private void chooseSource() {
         new AlertDialog.Builder(this).setTitle("Music sources")
-                .setItems(new String[]{"Files", "Installed modules", "Add Module Link"}, (dialog, item) -> {
+                .setItems(new String[]{"Files", "Installed modules", "Add Module Link", "Import Module File"}, (dialog, item) -> {
                     if (item == 0) chooseFiles();
                     else if (item == 1) navigate("Modules");
-                    else promptForModule();
+                    else if (item == 2) promptForModule();
+                    else chooseModuleFile();
                 }).setNegativeButton("Cancel", null).show();
     }
 
@@ -233,6 +247,18 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == SAVE_MODULE_REQUEST) {
+            saveModuleDocument(result == RESULT_OK && data != null ? data.getData() : null);
+            return;
+        }
+        if (request == MODULE_FILE_REQUEST && result == RESULT_OK && data != null && data.getData() != null) {
+            Uri uri = data.getData();
+            runWork("Checking module file…", () -> library.installModuleFile(uri), catalog -> {
+                navigate("Modules");
+                toast(catalog.name + " installed.");
+            });
+            return;
+        }
         if (request != FILES_REQUEST || result != RESULT_OK || data == null) return;
         ArrayList<Uri> uris = new ArrayList<>();
         ClipData collection = data.getClipData();
@@ -259,13 +285,14 @@ public final class MainActivity extends Activity {
 
     private void showModules() {
         List<MusicLibrary.Module> modules = library.modules();
-        resetBody("Modules", "Install an HTTPS catalog to browse and import its songs.");
+        resetBody("Modules", "Add a module link or import a saved module file.");
         addSpaced(body, button("＋ Add Module Link", this::promptForModule, true));
+        addSpaced(body, button("Import Module File", this::chooseModuleFile, false));
         if (modules.isEmpty()) addSpaced(body, text("No modules installed yet.", 15, MUTED, false));
         for (MusicLibrary.Module module : modules) {
             LinearLayout line = row();
             line.addView(button(module.name, () -> openModule(module), false), weighted());
-            Button remove = button("⋯", () -> confirmRemove(module), false);
+            Button remove = button("⋯", () -> moduleOptions(module), false);
             remove.setContentDescription("Options for " + module.name);
             line.addView(remove);
             addSpaced(body, line);
@@ -291,6 +318,60 @@ public final class MainActivity extends Activity {
                 }, name -> { navigate("Modules"); toast(name + " installed."); })).show();
     }
 
+    private void chooseModuleFile() {
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        try { startActivityForResult(picker, MODULE_FILE_REQUEST); }
+        catch (android.content.ActivityNotFoundException error) { showError("No Files picker is available on this device."); }
+    }
+
+    private void moduleOptions(MusicLibrary.Module module) {
+        new AlertDialog.Builder(this).setTitle(module.name)
+                .setItems(new String[]{"Save Module File", "Remove module"}, (dialog, item) -> {
+                    if (item == 0) exportModule(module);
+                    else confirmRemove(module);
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void exportModule(MusicLibrary.Module module) {
+        runWork("Preparing module file…", () -> {
+            byte[] bytes = library.moduleBytes(module);
+            ModuleCatalog catalog = ModuleCatalog.parseModule(bytes, module.link);
+            String extension = catalog.provider.isEmpty() ? ".json" : ".8spine";
+            File staged = File.createTempFile("module-export-", extension, getCacheDir());
+            try (FileOutputStream output = new FileOutputStream(staged)) { output.write(bytes); }
+            return staged;
+        }, staged -> {
+            pendingModuleExport = staged.getName();
+            String extension = staged.getName().endsWith(".json") ? ".json" : ".8spine";
+            String name = module.name.replaceAll("[^a-zA-Z0-9 _.-]", "_").trim();
+            Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(extension.equals(".json") ? "application/json" : "application/octet-stream")
+                    .putExtra(Intent.EXTRA_TITLE, (name.isEmpty() ? "music-module" : name) + extension);
+            try { startActivityForResult(picker, SAVE_MODULE_REQUEST); }
+            catch (android.content.ActivityNotFoundException error) {
+                pendingModuleExport = null;
+                staged.delete();
+                showError("No Files picker is available on this device.");
+            }
+        });
+    }
+
+    private void saveModuleDocument(Uri destination) {
+        String name = pendingModuleExport;
+        pendingModuleExport = null;
+        if (name == null || !name.matches("module-export-[0-9]+\\.(json|8spine)")) return;
+        File staged = new File(getCacheDir(), name);
+        if (destination == null) { staged.delete(); return; }
+        runWork("Saving module file…", () -> {
+            try (FileInputStream input = new FileInputStream(staged);
+                 OutputStream output = getContentResolver().openOutputStream(destination, "wt")) {
+                if (output == null) throw new IOException("Couldn't open the destination document.");
+                ModuleCatalog.copy(input, output, ModuleCatalog.MANIFEST_LIMIT);
+            } finally { staged.delete(); }
+            return true;
+        }, saved -> toast("Module file saved."));
+    }
+
     private void confirmRemove(MusicLibrary.Module module) {
         new AlertDialog.Builder(this).setTitle("Remove " + module.name + "?")
                 .setMessage("Downloaded tracks stay in your library.")
@@ -300,8 +381,7 @@ public final class MainActivity extends Activity {
     }
 
     private void openModule(MusicLibrary.Module module) {
-        runWork("Loading " + module.name + "…", () -> module.provider.isEmpty()
-                ? ModuleCatalog.fetch(ModuleCatalog.https(module.link)) : ModuleCatalog.eightSpine(module.provider), catalog -> {
+        runWork("Loading " + module.name + "…", () -> library.openModule(module), catalog -> {
             if (!"Modules".equals(screen)) return;
             openedModule = module.link;
             resetBody(catalog.name, "Tap a track to import and play it offline.");

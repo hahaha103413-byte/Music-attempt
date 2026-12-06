@@ -14,10 +14,10 @@ Music-attempt is a standalone iOS and Android music library and offline player f
 
 | Platform | Preview build | Installation |
 | --- | --- | --- |
-| iOS 15+ (arm64) | [MusicAttempt.ipa](https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.0.0/MusicAttempt.ipa) | Sign or re-sign with a compatible iOS sideloading tool. |
-| Android 8+ (API 26) | [MusicAttempt.apk](https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.0.0/MusicAttempt.apk) | Debug-signed APK for sideloading. |
+| iOS 15+ (arm64) | [MusicAttempt.ipa](https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.1.0/MusicAttempt.ipa) | Sign or re-sign with a compatible iOS sideloading tool. |
+| Android 8+ (API 26) | [MusicAttempt.apk](https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.1.0/MusicAttempt.apk) | Debug-signed APK for sideloading. |
 
-See the [v1.0.0 preview release](https://github.com/hahaha103413-byte/Music-attempt/releases/tag/v1.0.0) for verification details and checksums.
+See the [v1.1.0 preview release](https://github.com/hahaha103413-byte/Music-attempt/releases/tag/v1.1.0) for verification details and checksums.
 
 ## What’s in the app
 
@@ -94,6 +94,15 @@ Host a JSON file like this on an HTTPS server and replace the URLs with direct l
 ```
 
 `artist` is optional. Include `format` when the URL path has no MP3 or M4A extension. Direct audio links and redirects must use HTTPS. Modules can list up to 1,000 tracks, with a 512 KiB manifest limit and a 100 MiB limit per track. This format describes catalogs and audio links. It does not execute scripts or fetch songs from streaming-page URLs.
+
+## Import and save module files
+
+Download the [demo module file](https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.1.0/demo-module.json) to try the file workflow. It contains a link to a short test tone.
+
+- **iOS:** Open **Music sources → Import Module File** and pick a file from Files. To export a module, open it and choose **Options → Save Module File**, then choose **Save to Files** or a share destination.
+- **Android:** Open **Modules → Import Module File** and pick a file. To export, open the module’s **⋯** menu and choose **Save Module File**.
+
+Both apps accept version 1 JSON catalogs and the supported Cerberus and Qobuz `.8spine` files, up to 512 KiB. Imported modules are copied into app storage, so the original file can be moved or deleted. A JSON file stores the catalog and its audio URLs. Import individual tracks to save them for offline playback.
 
 ## 8Spine modules
 

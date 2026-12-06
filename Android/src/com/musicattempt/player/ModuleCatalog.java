@@ -20,7 +20,7 @@ import java.util.Locale;
 
 final class ModuleCatalog {
     static final long TRACK_LIMIT = 100L * 1024 * 1024;
-    private static final long MANIFEST_LIMIT = 512L * 1024;
+    static final long MANIFEST_LIMIT = 512L * 1024;
 
     static final class Song {
         final String title, artist, format, provider, remoteId;
@@ -118,19 +118,29 @@ final class ModuleCatalog {
     }
 
     static ModuleCatalog fetch(URI link) throws IOException {
-        String text = fetchText(link);
+        return parseModule(fetchBytes(link), link.getPath());
+    }
+
+    static ModuleCatalog parseModule(byte[] bytes, String fileName) throws IOException {
+        if (bytes.length == 0 || bytes.length > MANIFEST_LIMIT) throw new IOException("The module file is empty or too large.");
+        String text = new String(bytes, StandardCharsets.UTF_8).trim();
+        if (text.startsWith("\uFEFF")) text = text.substring(1).trim();
         String provider = EightSpine.providerFromSource(text);
         if (!provider.isEmpty()) return eightSpine(provider);
-        if (link.getPath().endsWith(".8spine")) {
+        if (fileName.toLowerCase(Locale.ROOT).endsWith(".8spine") || text.startsWith("export ")) {
             throw new IOException("This 8Spine module has no compatible adapter. Cerberus and Qobuz are supported.");
         }
         return parse(text);
     }
 
     static String fetchText(URI link) throws IOException {
+        return new String(fetchBytes(link), StandardCharsets.UTF_8);
+    }
+
+    static byte[] fetchBytes(URI link) throws IOException {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         download(link, buffer, MANIFEST_LIMIT);
-        return new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+        return buffer.toByteArray();
     }
 
     static void download(URI uri, OutputStream destination, long limit) throws IOException {
