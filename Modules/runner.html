@@ -10,28 +10,68 @@ function moduleFrame() {
   "use strict";
   const pending = new Map();
   let sequence = 0;
+  let failedRequest = "";
+  let receivedSuccess = false;
   const emit = message => parent.postMessage(message, "*");
   const text = (value, length = 200) =>
     ["string", "number"].includes(typeof value) ? String(value).slice(0, length) : "";
+  function requestError(message) {
+    failedRequest = message;
+    return new Error(message);
+  }
+
+  function requestOnce(signal, url, method, headers, body) {
+    const id = ++sequence;
+    if (signal.aborted) throw new DOMException("Request cancelled.", "AbortError");
+    return new Promise((resolve, reject) => {
+      const cancel = () => { pending.delete(id); reject(new DOMException("Request cancelled.", "AbortError")); };
+      signal.addEventListener("abort", cancel, { once: true });
+      pending.set(id, payload => {
+        signal.removeEventListener("abort", cancel);
+        resolve(payload);
+      });
+      emit({ kind: "fetch", id, url: url.href, method, headers, body });
+    });
+  }
 
   async function remoteFetch(input, init = {}) {
     const original = new Request(input, init);
-    const headers = {};
-    original.headers.forEach((value, key) => { headers[key] = value; });
-    const body = original.body === null ? null : await original.text();
-    const id = ++sequence;
-    if (original.signal.aborted) throw new Error("Request cancelled.");
-    return new Promise((resolve, reject) => {
-      const cancel = () => { pending.delete(id); reject(new Error("Request cancelled.")); };
-      original.signal.addEventListener("abort", cancel, { once: true });
-      pending.set(id, payload => {
-        original.signal.removeEventListener("abort", cancel);
-        if (payload.error) reject(new Error(payload.error));
-        else resolve(new Response([204, 205, 304].includes(payload.status) ? null : payload.body,
-                                  { status: payload.status, headers: payload.headers || {} }));
-      });
-      emit({ kind: "fetch", id, url: original.url, method: original.method, headers, body });
-    });
+    const headers = Object.fromEntries(original.headers);
+    let body = original.body === null ? null : await original.text();
+    let method = original.method;
+    let url = new URL(original.url);
+    for (let redirects = 0; ; redirects++) {
+      if (url.protocol !== "https:" || url.username || url.password) {
+        throw requestError("The module needs a valid HTTPS endpoint.");
+      }
+      url.hash = "";
+      const payload = await requestOnce(original.signal, url, method, headers, body);
+      if (payload.error) throw requestError(payload.error);
+      const status = payload.status;
+      const location = payload.headers && payload.headers.location;
+      const redirect = location && [301, 302, 303, 307, 308].includes(status);
+      if (!redirect || original.redirect === "manual") {
+        if (status >= 200 && status < 300) receivedSuccess = true;
+        else if (status >= 400) failedRequest = "The module server returned HTTP " + status + ".";
+        const noBody = method === "HEAD" || [204, 205, 304].includes(status);
+        return new Response(noBody ? null : payload.body, { status, headers: payload.headers || {} });
+      }
+      if (original.redirect === "error") throw requestError("The module server redirected the request.");
+      if (redirects === 5) throw requestError("The module server redirected too many times.");
+      const next = new URL(location, url);
+      if (((status === 301 || status === 302) && method === "POST") ||
+          (status === 303 && method !== "HEAD" && method !== "GET")) {
+        method = "GET";
+        body = null;
+        for (const name of ["content-encoding", "content-language", "content-location", "content-type"]) delete headers[name];
+      }
+      if (next.origin !== url.origin) {
+        if (method !== "GET" && method !== "HEAD") throw requestError("The module server redirected a request with data to another host.");
+        // Account keys can use custom headers. Do not pass them across origins.
+        for (const name of Object.keys(headers)) delete headers[name];
+      }
+      url = next;
+    }
   }
 
   // The older WebViews supported by the Android app may still need Promise.any.
@@ -138,11 +178,16 @@ function moduleFrame() {
       pending.delete(message.id);
       if (callback) callback(message);
     } else if (message.kind === "start") {
+      failedRequest = "";
+      receivedSuccess = false;
       try {
-        emit({ kind: "done", value: await run(message.args) });
+        const value = await run(message.args);
+        if (Array.isArray(value) && !value.length && failedRequest && !receivedSuccess) throw new Error(failedRequest);
+        emit({ kind: "done", value });
       } catch (error) {
         // Provider errors can contain a connection key. Never put one in the UI.
         let messageText = text(error && error.message, 1000) || "Module operation failed.";
+        if (messageText === "All endpoints failed" && failedRequest) messageText += ". " + failedRequest;
         for (const secret of Object.values(message.args.values || {})) {
           if (typeof secret === "string" && secret.length > 3) {
             messageText = messageText.split(secret).join("[redacted]");

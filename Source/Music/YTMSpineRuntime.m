@@ -2,6 +2,25 @@
 #import "../Headers/Localization.h"
 #import <WebKit/WebKit.h>
 
+static NSString *YTMSpineNetworkError(NSError *error) {
+    if ([error.domain isEqualToString:NSURLErrorDomain]) {
+        switch (error.code) {
+            case NSURLErrorNotConnectedToInternet: return @"The device is offline.";
+            case NSURLErrorTimedOut: return @"The module server took too long to respond.";
+            case NSURLErrorCannotFindHost:
+            case NSURLErrorDNSLookupFailed: return @"The module server's address could not be found.";
+            case NSURLErrorCannotConnectToHost: return @"Could not connect to the module server.";
+            case NSURLErrorNetworkConnectionLost: return @"The connection to the module server was lost.";
+            case NSURLErrorSecureConnectionFailed:
+            case NSURLErrorServerCertificateHasBadDate:
+            case NSURLErrorServerCertificateUntrusted:
+            case NSURLErrorServerCertificateHasUnknownRoot:
+            case NSURLErrorServerCertificateNotYetValid: return @"The secure connection to the module server failed.";
+        }
+    }
+    return @"A module network request failed.";
+}
+
 @interface YTMSpineRuntime () <WKScriptMessageHandler, WKNavigationDelegate, NSURLSessionDataDelegate>
 @property (nonatomic, strong) WKWebView *web;
 @property (nonatomic, strong) NSURLSession *session;
@@ -124,34 +143,55 @@
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
  willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
  completionHandler:(void (^)(NSURLRequest *))completionHandler {
-    // Return the redirect response. Never forward a module's credentials to another URL.
+    // The shared module bridge checks each redirect before issuing the next request.
     completionHandler(nil);
 }
 
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveResponse:(NSURLResponse *)response
  completionHandler:(void (^)(NSURLSessionResponseDisposition))completion {
-    completion(response.expectedContentLength > 2 * 1024 * 1024 ? NSURLSessionResponseCancel : NSURLSessionResponseAllow);
+    NSHTTPURLResponse *http = [response isKindOfClass:NSHTTPURLResponse.class] ? (id)response : nil;
+    BOOL redirect = [@[@301, @302, @303, @307, @308] containsObject:@(http.statusCode)] &&
+        [http valueForHTTPHeaderField:@"Location"].length;
+    if (http && (redirect || [task.originalRequest.HTTPMethod isEqualToString:@"HEAD"])) {
+        // The bridge only needs the headers for a redirect or a HEAD response.
+        self.requests[@(task.taskIdentifier)][@"headerResponse"] = http;
+        completion(NSURLSessionResponseCancel);
+    } else if (response.expectedContentLength > 2 * 1024 * 1024) {
+        self.requests[@(task.taskIdentifier)][@"tooLarge"] = @YES;
+        completion(NSURLSessionResponseCancel);
+    } else {
+        completion(NSURLSessionResponseAllow);
+    }
 }
 
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
-    NSMutableData *bytes = self.requests[@(task.taskIdentifier)][@"data"];
-    if (bytes.length + data.length > 2 * 1024 * 1024) [task cancel];
-    else [bytes appendData:data];
+    NSMutableDictionary *item = self.requests[@(task.taskIdentifier)];
+    NSMutableData *bytes = item[@"data"];
+    if (bytes.length + data.length > 2 * 1024 * 1024) {
+        item[@"tooLarge"] = @YES;
+        [task cancel];
+    } else {
+        [bytes appendData:data];
+    }
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
     NSDictionary *item = self.requests[@(task.taskIdentifier)];
     [self.requests removeObjectForKey:@(task.taskIdentifier)];
     if (!item || !self.result) return;
-    NSHTTPURLResponse *response = [task.response isKindOfClass:NSHTTPURLResponse.class] ? (id)task.response : nil;
-    if (error || !response) {
-        [self send:@{@"kind": @"response", @"id": item[@"id"], @"error": @"A module network request failed."}
+    NSHTTPURLResponse *headerResponse = item[@"headerResponse"];
+    NSHTTPURLResponse *response = headerResponse ?: ([task.response isKindOfClass:NSHTTPURLResponse.class] ? (id)task.response : nil);
+    if (!response || (error && !headerResponse)) {
+        NSString *failure = [item[@"tooLarge"] boolValue] ? @"The module server response was too large." : YTMSpineNetworkError(error);
+        [self send:@{@"kind": @"response", @"id": item[@"id"], @"error": failure}
            function:@"window.musicAttemptResponse"];
     } else {
         NSString *text = [[NSString alloc] initWithData:item[@"data"] encoding:NSUTF8StringEncoding] ?: @"";
-        NSString *type = response.MIMEType ?: @"text/plain";
+        NSMutableDictionary *headers = [@{@"content-type": response.MIMEType ?: @"text/plain"} mutableCopy];
+        NSString *location = [response valueForHTTPHeaderField:@"Location"];
+        if (location.length) headers[@"location"] = location;
         [self send:@{@"kind": @"response", @"id": item[@"id"], @"status": @(response.statusCode),
-                     @"body": text, @"headers": @{@"content-type": type}}
+                     @"body": text, @"headers": headers}
            function:@"window.musicAttemptResponse"];
     }
 }

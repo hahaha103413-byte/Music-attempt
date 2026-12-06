@@ -4,14 +4,14 @@ Music-attempt is a standalone music library and offline player for iOS and Andro
 
 > **Vibe-coded project.** Music-attempt was built with AI assistance. The downloads below are experimental preview builds.
 
-## Download v1.2.0 Preview
+## Download v1.2.1 Preview
 
 | Platform | Download | Installation |
 | --- | --- | --- |
 | Android 8+ | [MusicAttempt.apk][apk] | Install the debug-signed APK. Keep Android System WebView up to date for 8Spine modules. |
 | iOS 15+ (arm64) | [MusicAttempt.ipa][ipa] | Sign or re-sign the IPA with a compatible iOS sideloading tool. |
 
-The release page lists changes and SHA-256 checksums. [v1.2.0 release notes][release] · [All releases][releases]
+The release page lists changes and SHA-256 checksums. [v1.2.1 release notes][release] · [All releases][releases]
 
 ## Library and playback
 
@@ -73,9 +73,9 @@ Full credit for the original 8Spine module system and the Module Library goes to
 
 Music-attempt grew out of **MaxMusic** and **YTMusicUltimate**. The repository still contains separate workflows for the legacy YouTube Music tweak. [MaxMusic][maxmusic] · [YTMusicUltimate][ytmu] · [Legacy IPA workflow](.github/workflows/main.yml) · [Legacy DEB workflow](.github/workflows/debgenerator.yml)
 
-[apk]: https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.2.0/MusicAttempt.apk
-[ipa]: https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.2.0/MusicAttempt.ipa
-[release]: https://github.com/hahaha103413-byte/Music-attempt/releases/tag/v1.2.0
+[apk]: https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.2.1/MusicAttempt.apk
+[ipa]: https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.2.1/MusicAttempt.ipa
+[release]: https://github.com/hahaha103413-byte/Music-attempt/releases/tag/v1.2.1
 [releases]: https://github.com/hahaha103413-byte/Music-attempt/releases
 [demo]: https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.1.0/demo-module.json
 [issues]: https://github.com/hahaha103413-byte/Music-attempt/issues/new/choose

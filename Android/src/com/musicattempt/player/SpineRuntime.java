@@ -18,7 +18,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.ConnectException;
 import java.net.URI;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Iterator;
@@ -169,26 +172,40 @@ public final class SpineRuntime {
                 try (OutputStream output = connection.getOutputStream()) { output.write(body); }
             }
             int status = connection.getResponseCode();
-            try (InputStream input = status >= 400 ? connection.getErrorStream() : connection.getInputStream()) {
+            String location = connection.getHeaderField("Location");
+            JSONObject responseHeaders = new JSONObject();
+            String contentType = connection.getContentType();
+            if (contentType != null) responseHeaders.put("content-type", contentType);
+            if (location != null) responseHeaders.put("location", location);
+            boolean redirect = location != null && Arrays.asList(301, 302, 303, 307, 308).contains(status);
+            try (InputStream input = redirect || "HEAD".equals(method) ? null
+                    : status >= 400 ? connection.getErrorStream() : connection.getInputStream()) {
                 ByteArrayOutputStream body = new ByteArrayOutputStream();
                 byte[] chunk = new byte[16384];
                 if (input != null) for (int count; (count = input.read(chunk)) != -1;) {
-                    if (body.size() + count > 2 * 1024 * 1024) throw new IOException();
+                    if (body.size() + count > 2 * 1024 * 1024) {
+                        return result.put("error", "The module server response was too large.");
+                    }
                     body.write(chunk, 0, count);
                 }
-                JSONObject responseHeaders = new JSONObject();
-                String contentType = connection.getContentType();
-                if (contentType != null) responseHeaders.put("content-type", contentType);
                 result.put("status", status).put("body", new String(body.toByteArray(), StandardCharsets.UTF_8))
                         .put("headers", responseHeaders);
             }
         } catch (IOException | JSONException | RuntimeException e) {
-            try { result.put("error", "A module network request failed."); }
+            try { result.put("error", networkError(e)); }
             catch (JSONException ignored) { /* Fixed string and key are valid JSON. */ }
         } finally {
             if (connection != null) connection.disconnect();
         }
         return result;
+    }
+
+    private static String networkError(Exception error) {
+        if (error instanceof UnknownHostException) return "The module server's address could not be found.";
+        if (error instanceof SocketTimeoutException) return "The module server took too long to respond.";
+        if (error instanceof javax.net.ssl.SSLException) return "The secure connection to the module server failed.";
+        if (error instanceof ConnectException) return "Could not connect to the module server.";
+        return "A module network request failed.";
     }
 
     private void complete(Object result, String failure) {
