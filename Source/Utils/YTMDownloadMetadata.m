@@ -1,12 +1,12 @@
 #import "YTMDownloadMetadata.h"
+#import "YTMLibraryPath.h"
 
 static NSString * const kYTMPlaylistsKey = @"__playlists__";
 
 @implementation YTMDownloadMetadata
 
 + (NSURL *)metadataFileURL {
-    NSURL *documentsURL = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] lastObject];
-    return [documentsURL URLByAppendingPathComponent:@"YTMusicUltimate/metadata.json"];
+    return [YTMLibraryDirectory() URLByAppendingPathComponent:@"metadata.json"];
 }
 
 + (NSMutableDictionary *)loadAll {

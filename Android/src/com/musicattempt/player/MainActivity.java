@@ -1,0 +1,574 @@
+package com.musicattempt.player;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.IOException;
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public final class MainActivity extends Activity {
+    private static final int BACKGROUND = Color.rgb(16, 24, 21);
+    private static final int SURFACE = Color.rgb(28, 42, 35);
+    private static final int ACCENT = Color.rgb(136, 226, 175);
+    private static final int TEXT = Color.rgb(241, 248, 244);
+    private static final int MUTED = Color.rgb(166, 187, 176);
+    private static final int FILES_REQUEST = 10;
+
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private MusicLibrary library;
+    private LinearLayout root, body, playerBar;
+    private TextView status, nowPlaying;
+    private Button playPause;
+    private SeekBar seek;
+    private PlaybackService playback;
+    private boolean bound, seeking, busy;
+    private String screen = "Library";
+    private String openedPlaylist, openedModule;
+    private static final int CATALOG_PAGE_SIZE = 60;
+    private boolean sorted;
+
+    private final ServiceConnection connection = new ServiceConnection() {
+        @Override public void onServiceConnected(ComponentName name, IBinder service) {
+            playback = ((PlaybackService.Connection)service).player();
+            updatePlayer();
+        }
+        @Override public void onServiceDisconnected(ComponentName name) {
+            playback = null;
+            updatePlayer();
+        }
+    };
+
+    private final Runnable refreshPlayer = new Runnable() {
+        @Override public void run() {
+            updatePlayer();
+            main.postDelayed(this, 400);
+        }
+    };
+
+    @Override public void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        library = MusicLibrary.get(this);
+        root = column();
+        root.setBackgroundColor(BACKGROUND);
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            root.setOnApplyWindowInsetsListener((view, insets) -> {
+                android.view.WindowInsetsController systemBars = view.getWindowInsetsController();
+                if (systemBars != null) systemBars.setSystemBarsAppearance(0,
+                        android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
+                        android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                return insets;
+            });
+        }
+        setContentView(root);
+
+        LinearLayout heading = row();
+        heading.setPadding(dp(18), dp(12), dp(14), dp(8));
+        TextView name = text("Music-attempt", 27, TEXT, true);
+        heading.addView(name, weighted());
+        heading.addView(button("＋ Add music", this::chooseSource, true));
+        root.addView(heading);
+
+        status = text("", 13, ACCENT, false);
+        status.setPadding(dp(18), 0, dp(18), dp(8));
+        status.setVisibility(View.GONE);
+        root.addView(status);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        body = column();
+        body.setPadding(dp(18), dp(8), dp(18), dp(16));
+        scroll.addView(body);
+        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+
+        createPlayerBar();
+        LinearLayout tabs = row();
+        tabs.setBackgroundColor(SURFACE);
+        tabs.setPadding(dp(8), dp(5), dp(8), dp(5));
+        for (String tab : new String[]{"Library", "Playlists", "Modules"}) {
+            tabs.addView(button(tab, () -> navigate(tab), false), weighted());
+        }
+        root.addView(tabs);
+        navigate("Library");
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        bound = bindService(new Intent(this, PlaybackService.class), connection, BIND_AUTO_CREATE);
+        main.post(refreshPlayer);
+    }
+
+    @Override protected void onStop() {
+        main.removeCallbacks(refreshPlayer);
+        if (bound) unbindService(connection);
+        bound = false;
+        playback = null;
+        super.onStop();
+    }
+
+    @Override protected void onDestroy() {
+        worker.shutdown();
+        super.onDestroy();
+    }
+
+    @Override public void onBackPressed() {
+        if (openedPlaylist != null || openedModule != null || !"Library".equals(screen)) navigate("Library");
+        else super.onBackPressed();
+    }
+
+    private void navigate(String target) {
+        screen = target;
+        openedPlaylist = null;
+        openedModule = null;
+        if ("Modules".equals(target)) showModules();
+        else if ("Playlists".equals(target)) showPlaylists();
+        else showLibrary();
+    }
+
+    private void resetBody(String title, String description) {
+        body.removeAllViews();
+        TextView heading = text(title, 32, TEXT, true);
+        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+        body.addView(heading);
+        if (description != null) body.addView(text(description, 14, MUTED, false));
+    }
+
+    private void showLibrary() {
+        List<MusicLibrary.Track> tracks = library.tracks();
+        resetBody("Library", tracks.size() + (tracks.size() == 1 ? " track" : " tracks") + " available offline");
+        if (tracks.isEmpty()) {
+            LinearLayout empty = column();
+            empty.setPadding(dp(18), dp(18), dp(18), dp(18));
+            empty.setBackground(shape(SURFACE, 18));
+            empty.addView(text("Add your first track", 20, TEXT, true));
+            empty.addView(text("Import MP3 or M4A files, or install a module link to browse its catalog.", 15, MUTED, false));
+            empty.addView(button("Add music", this::chooseSource, true));
+            addSpaced(body, empty);
+            return;
+        }
+        LinearLayout actions = row();
+        actions.addView(button("Shuffle", () -> play(tracks, 0, true), true), weighted());
+        actions.addView(button(sorted ? "Sorted by title" : "Sort by title", () -> { sorted = !sorted; showLibrary(); }, false), weighted());
+        addSpaced(body, actions);
+        if (sorted) tracks.sort((a, b) -> String.CASE_INSENSITIVE_ORDER.compare(a.title, b.title));
+        showTrackRows(tracks, null);
+    }
+
+    private void showTrackRows(List<MusicLibrary.Track> tracks, String playlist) {
+        for (int i = 0; i < tracks.size(); i++) {
+            MusicLibrary.Track track = tracks.get(i);
+            int index = i;
+            LinearLayout line = row();
+            TextView icon = text("♪", 21, ACCENT, true);
+            icon.setGravity(Gravity.CENTER);
+            icon.setBackground(shape(SURFACE, 9));
+            line.addView(icon, new LinearLayout.LayoutParams(dp(42), dp(42)));
+            LinearLayout labels = column();
+            labels.setPadding(dp(12), dp(8), dp(6), dp(8));
+            labels.setBackground(ripple(Color.TRANSPARENT, 8));
+            labels.addView(text(track.title, 16, TEXT, true));
+            if (!track.artist.isEmpty()) labels.addView(text(track.artist, 13, MUTED, false));
+            labels.setOnClickListener(view -> play(tracks, index, false));
+            line.addView(labels, weighted());
+            Button more = button("⋯", () -> trackActions(track, playlist), false);
+            more.setContentDescription("Options for " + track.title);
+            line.addView(more);
+            addSpaced(body, line);
+        }
+    }
+
+    private void chooseSource() {
+        new AlertDialog.Builder(this).setTitle("Music sources")
+                .setItems(new String[]{"Files", "Installed modules", "Add Module Link"}, (dialog, item) -> {
+                    if (item == 0) chooseFiles();
+                    else if (item == 1) navigate("Modules");
+                    else promptForModule();
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void chooseFiles() {
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("audio/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try { startActivityForResult(picker, FILES_REQUEST); }
+        catch (android.content.ActivityNotFoundException error) { showError("No Files picker is available on this device."); }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != FILES_REQUEST || result != RESULT_OK || data == null) return;
+        ArrayList<Uri> uris = new ArrayList<>();
+        ClipData collection = data.getClipData();
+        if (collection != null) {
+            for (int i = 0; i < collection.getItemCount(); i++) {
+                Uri uri = collection.getItemAt(i).getUri();
+                if (uri != null) uris.add(uri);
+            }
+        } else if (data.getData() != null) uris.add(data.getData());
+        if (uris.isEmpty()) return;
+        runWork("Importing files…", () -> {
+            int imported = 0;
+            String firstFailure = null;
+            for (Uri uri : uris) {
+                try { library.importFile(uri); imported++; }
+                catch (IOException | RuntimeException error) {
+                    if (firstFailure == null) firstFailure = errorMessage(error);
+                }
+            }
+            if (imported == 0) throw new IOException(firstFailure);
+            return imported + " added, " + (uris.size() - imported) + " skipped.";
+        }, message -> { navigate("Library"); toast(message); });
+    }
+
+    private void showModules() {
+        List<MusicLibrary.Module> modules = library.modules();
+        resetBody("Modules", "Install an HTTPS catalog to browse and import its songs.");
+        addSpaced(body, button("＋ Add Module Link", this::promptForModule, true));
+        if (modules.isEmpty()) addSpaced(body, text("No modules installed yet.", 15, MUTED, false));
+        for (MusicLibrary.Module module : modules) {
+            LinearLayout line = row();
+            line.addView(button(module.name, () -> openModule(module), false), weighted());
+            Button remove = button("⋯", () -> confirmRemove(module), false);
+            remove.setContentDescription("Options for " + module.name);
+            line.addView(remove);
+            addSpaced(body, line);
+        }
+    }
+
+    private void promptForModule() {
+        EditText field = new EditText(this);
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        field.setHint("https://example.com/module.json");
+        new AlertDialog.Builder(this).setTitle("Add Module Link").setView(field)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Install", (dialog, item) -> runWork("Checking module…", () -> {
+                    URI link = ModuleCatalog.https(field.getText().toString());
+                    if (EightSpine.isDirectory(link)) {
+                        library.installEightSpineDirectory();
+                        return "Cerberus and Qobuz";
+                    }
+                    ModuleCatalog catalog = ModuleCatalog.fetch(link);
+                    library.installModule(link, catalog);
+                    return catalog.name;
+                }, name -> { navigate("Modules"); toast(name + " installed."); })).show();
+    }
+
+    private void confirmRemove(MusicLibrary.Module module) {
+        new AlertDialog.Builder(this).setTitle("Remove " + module.name + "?")
+                .setMessage("Downloaded tracks stay in your library.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Remove", (dialog, which) -> write(() -> library.removeModule(module.link), () -> navigate("Modules")))
+                .show();
+    }
+
+    private void openModule(MusicLibrary.Module module) {
+        runWork("Loading " + module.name + "…", () -> module.provider.isEmpty()
+                ? ModuleCatalog.fetch(ModuleCatalog.https(module.link)) : ModuleCatalog.eightSpine(module.provider), catalog -> {
+            if (!"Modules".equals(screen)) return;
+            openedModule = module.link;
+            resetBody(catalog.name, "Tap a track to import and play it offline.");
+            addSpaced(body, button("‹ Modules", () -> navigate("Modules"), false));
+            EditText search = new EditText(this);
+            search.setSingleLine(true);
+            search.setHint("Search title or artist");
+            addSpaced(body, search);
+            LinearLayout results = column();
+            body.addView(results);
+            if (!catalog.provider.isEmpty()) {
+                body.addView(button("Search online", () -> {
+                    String query = search.getText().toString().trim();
+                    if (query.isEmpty()) { toast("Enter a title or artist."); return; }
+                    runWork("Searching " + catalog.name + "…", () -> EightSpine.search(catalog.provider, query), songs -> {
+                        if (module.link.equals(openedModule)) renderSongs(songs, "", results, CATALOG_PAGE_SIZE);
+                    });
+                }, true), body.indexOfChild(results));
+                return;
+            }
+            renderSongs(catalog.songs, "", results, CATALOG_PAGE_SIZE);
+            search.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
+                    renderSongs(catalog.songs, value.toString().trim().toLowerCase(Locale.ROOT), results, CATALOG_PAGE_SIZE);
+                }
+                @Override public void afterTextChanged(Editable value) {}
+            });
+        });
+    }
+
+    private void renderSongs(List<ModuleCatalog.Song> songs, String query, LinearLayout results, int limit) {
+        results.removeAllViews();
+        int matches = 0;
+        for (ModuleCatalog.Song song : songs) {
+            if (!song.title.toLowerCase(Locale.ROOT).contains(query) && !song.artist.toLowerCase(Locale.ROOT).contains(query)) continue;
+            if (++matches > limit) break;
+            LinearLayout line = row();
+            LinearLayout labels = column();
+            labels.setPadding(0, dp(6), dp(8), dp(6));
+            labels.addView(text(song.title, 16, TEXT, true));
+            if (!song.artist.isEmpty()) labels.addView(text(song.artist, 13, MUTED, false));
+            line.addView(labels, weighted());
+            Button get = button("↓ Import", () -> runWork("Downloading " + song.title + "…", () -> library.importSong(song),
+                    track -> { toast(track.title + " added to Library."); }), false);
+            get.setContentDescription("Import " + song.title);
+            line.addView(get);
+            addSpaced(results, line);
+        }
+        if (matches == 0) addSpaced(results, text("No matching tracks.", 15, MUTED, false));
+        if (matches > limit) addSpaced(results, button("Show more", () ->
+                renderSongs(songs, query, results, limit + CATALOG_PAGE_SIZE), false));
+    }
+
+    private void showPlaylists() {
+        resetBody("Playlists", "Group the tracks in your offline library.");
+        addSpaced(body, button("＋ New playlist", this::createPlaylist, true));
+        for (String name : library.playlistNames()) {
+            addSpaced(body, button(name + "  ›", () -> openPlaylist(name), false));
+        }
+    }
+
+    private void createPlaylist() {
+        EditText field = new EditText(this);
+        field.setSingleLine(true);
+        field.setHint("Playlist name");
+        new AlertDialog.Builder(this).setTitle("New playlist").setView(field)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Create", (dialog, item) -> {
+                    String name = field.getText().toString().trim();
+                    write(() -> library.createPlaylist(name), () -> openPlaylist(name));
+                }).show();
+    }
+
+    private void openPlaylist(String name) {
+        openedPlaylist = name;
+        List<MusicLibrary.Track> tracks = library.playlist(name);
+        resetBody(name, tracks.size() + (tracks.size() == 1 ? " track" : " tracks"));
+        addSpaced(body, button("‹ Playlists", () -> navigate("Playlists"), false));
+        if (tracks.isEmpty()) {
+            addSpaced(body, text("Use a track’s options in Library to add it here.", 15, MUTED, false));
+            return;
+        }
+        LinearLayout actions = row();
+        actions.addView(button("Play", () -> play(tracks, 0, false), true), weighted());
+        actions.addView(button("Shuffle", () -> play(tracks, 0, true), false), weighted());
+        addSpaced(body, actions);
+        showTrackRows(tracks, name);
+    }
+
+    private void trackActions(MusicLibrary.Track track, String playlist) {
+        if (playlist != null) {
+            new AlertDialog.Builder(this).setTitle(track.title).setItems(new String[]{"Remove from playlist"},
+                    (dialog, item) -> write(() -> library.removeFromPlaylist(playlist, track.id), () -> openPlaylist(playlist)))
+                    .setNegativeButton("Cancel", null).show();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle(track.title)
+                .setItems(new String[]{"Add to playlist", "Delete download"}, (dialog, item) -> {
+                    if (item == 0) addToPlaylist(track);
+                    else confirmDelete(track);
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void addToPlaylist(MusicLibrary.Track track) {
+        List<String> names = library.playlistNames();
+        if (names.isEmpty()) { toast("Create a playlist in the Playlists tab first."); return; }
+        new AlertDialog.Builder(this).setTitle("Add to playlist")
+                .setItems(names.toArray(new String[0]), (dialog, item) ->
+                        write(() -> library.addToPlaylist(names.get(item), track.id), () -> toast("Added to " + names.get(item))))
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void confirmDelete(MusicLibrary.Track track) {
+        new AlertDialog.Builder(this).setTitle("Delete " + track.title + "?")
+                .setMessage("This removes the download from your library and playlists.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete", (dialog, item) -> write(() -> library.deleteTrack(track.id), () -> {
+                    if (playback != null) playback.removeTrack(track.id);
+                    navigate("Library");
+                })).show();
+    }
+
+    private void play(List<MusicLibrary.Track> tracks, int index, boolean shuffle) {
+        if (tracks.isEmpty()) return;
+        ArrayList<String> ids = new ArrayList<>();
+        for (MusicLibrary.Track track : tracks) ids.add(track.id);
+        if (shuffle) Collections.shuffle(ids);
+        Intent start = new Intent(this, PlaybackService.class).setAction(PlaybackService.START)
+                .putStringArrayListExtra("queue", ids).putExtra("index", index);
+        startForegroundService(start);
+    }
+
+    private void createPlayerBar() {
+        playerBar = column();
+        playerBar.setPadding(dp(14), dp(4), dp(8), dp(4));
+        playerBar.setBackgroundColor(SURFACE);
+        LinearLayout buttons = row();
+        nowPlaying = text("", 14, TEXT, true);
+        nowPlaying.setMaxLines(2);
+        buttons.addView(nowPlaying, weighted());
+        Button previous = button("⏮", () -> { if (playback != null) playback.previous(); }, false);
+        previous.setContentDescription("Previous track");
+        buttons.addView(previous);
+        playPause = button("▶", () -> { if (playback != null) { playback.toggle(); updatePlayer(); } }, true);
+        buttons.addView(playPause);
+        Button next = button("⏭", () -> { if (playback != null) playback.next(); }, false);
+        next.setContentDescription("Next track");
+        buttons.addView(next);
+        playerBar.addView(buttons);
+        seek = new SeekBar(this);
+        seek.setContentDescription("Playback position");
+        seek.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        seek.setThumbTintList(ColorStateList.valueOf(ACCENT));
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean user) {}
+            @Override public void onStartTrackingTouch(SeekBar bar) { seeking = true; }
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                if (playback != null) playback.seek(bar.getProgress());
+                seeking = false;
+            }
+        });
+        playerBar.addView(seek);
+        playerBar.setVisibility(View.GONE);
+        root.addView(playerBar);
+    }
+
+    private void updatePlayer() {
+        MusicLibrary.Track track = playback == null ? null : playback.track();
+        playerBar.setVisibility(track == null ? View.GONE : View.VISIBLE);
+        if (playback == null) return;
+        String error = playback.takeError();
+        if (error != null) toast(error);
+        if (track == null) return;
+        nowPlaying.setText(track.artist.isEmpty() ? track.title : track.title + "\n" + track.artist);
+        boolean playing = playback.isPlaying();
+        playPause.setText(playing ? "Ⅱ" : "▶");
+        playPause.setContentDescription(playing ? "Pause" : "Play");
+        if (!seeking) {
+            seek.setMax(Math.max(1, playback.duration()));
+            seek.setEnabled(playback.duration() > 0);
+            seek.setProgress(playback.position());
+        }
+    }
+
+    private interface Work<T> { T run() throws IOException; }
+    private interface Action { void run() throws IOException; }
+    private interface Result<T> { void accept(T value); }
+
+    private void write(Action action, Runnable success) {
+        runWork("Updating library…", () -> { action.run(); return true; }, result -> success.run());
+    }
+
+    private <T> void runWork(String message, Work<T> action, Result<T> success) {
+        if (busy) { toast("Please wait for the current operation."); return; }
+        busy = true;
+        status.setText(message);
+        status.setVisibility(View.VISIBLE);
+        worker.execute(() -> {
+            try {
+                T value = action.run();
+                runOnUiThread(() -> { if (finishWork()) success.accept(value); });
+            } catch (IOException | RuntimeException error) {
+                runOnUiThread(() -> { if (finishWork()) showError(errorMessage(error)); });
+            }
+        });
+    }
+
+    private boolean finishWork() {
+        if (isDestroyed() || isFinishing()) return false;
+        busy = false;
+        status.setVisibility(View.GONE);
+        return true;
+    }
+
+    private static String errorMessage(Exception error) {
+        return error.getLocalizedMessage() == null ? "Try again with a valid file or module link." : error.getLocalizedMessage();
+    }
+
+    private void showError(String message) {
+        if (!isFinishing()) new AlertDialog.Builder(this).setTitle("Couldn't complete the request")
+                .setMessage(message).setPositiveButton("OK", null).show();
+    }
+
+    private void toast(String value) { Toast.makeText(this, value, Toast.LENGTH_SHORT).show(); }
+    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    private LinearLayout column() { LinearLayout layout = new LinearLayout(this); layout.setOrientation(LinearLayout.VERTICAL); return layout; }
+    private LinearLayout row() { LinearLayout layout = new LinearLayout(this); layout.setGravity(Gravity.CENTER_VERTICAL); return layout; }
+    private LinearLayout.LayoutParams weighted() { return new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1); }
+    private void addSpaced(LinearLayout parent, View child) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.topMargin = dp(8);
+        parent.addView(child, params);
+    }
+
+    private TextView text(String value, int size, int color, boolean bold) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        if (bold) view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        return view;
+    }
+
+    private Button button(String value, Runnable action, boolean primary) {
+        Button button = new Button(this);
+        button.setAllCaps(false);
+        button.setText(value);
+        button.setTextSize(14);
+        button.setTextColor(primary ? BACKGROUND : TEXT);
+        button.setBackground(ripple(primary ? ACCENT : SURFACE, 12));
+        button.setMinimumWidth(0);
+        button.setMinWidth(0);
+        button.setMinHeight(dp(44));
+        button.setPadding(dp(9), dp(8), dp(9), dp(8));
+        button.setOnClickListener(view -> action.run());
+        return button;
+    }
+
+    private GradientDrawable shape(int color, int radius) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(dp(radius));
+        return shape;
+    }
+
+    private RippleDrawable ripple(int color, int radius) {
+        return new RippleDrawable(ColorStateList.valueOf(0x3388e2af), shape(color, radius), shape(Color.WHITE, radius));
+    }
+}

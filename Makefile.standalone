@@ -1,0 +1,21 @@
+ARCHS = arm64
+TARGET = iphone:clang:16.5:15.0
+_THEOS_RELATIVE_DATA_DIR = .theos/standalone
+
+include $(THEOS)/makefiles/common.mk
+
+APPLICATION_NAME = MusicAttempt
+MusicAttempt_FILES = Standalone/main.m \
+    Source/Prefs/YTMDownloads.m Source/Prefs/YTMSettingsAppearance.m \
+    Source/Player/YTMOfflineMiniPlayerView.m Source/Player/YTMOfflinePlayerManager.m \
+    Source/Player/YTMOfflinePlayerViewController.m Source/Utils/YTMDownloadMetadata.m \
+    Source/Music/YTMMusicSource.m Source/Music/YTMOnlineMusicModules.m
+MusicAttempt_CFLAGS = -fobjc-arc -DMUSIC_ATTEMPT_STANDALONE=1
+MusicAttempt_FRAMEWORKS = UIKit Foundation AVFoundation MediaPlayer CoreMedia UniformTypeIdentifiers
+MusicAttempt_RESOURCE_DIRS = Standalone/Resources
+
+include $(THEOS_MAKE_PATH)/application.mk
+
+.PHONY: standalone-ipa
+standalone-ipa: all
+	bash Standalone/package.sh "$(THEOS_OBJ_DIR)/MusicAttempt.app" "$(THEOS_PACKAGE_DIR)/MusicAttempt.ipa"

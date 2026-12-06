@@ -15,8 +15,10 @@ typedef NS_ENUM(NSInteger, YTMOfflineRepeatMode) {
 extern NSString * const YTMOfflinePlayerStateDidChangeNotification;
 extern NSString * const YTMOfflinePlayerTrackDidChangeNotification;
 extern NSString * const YTMOfflinePlayerTimeDidChangeNotification;
+#if !defined(MUSIC_ATTEMPT_STANDALONE)
 extern NSString * const YTMU_PauseOnlinePlayerNotification;
 extern NSString * const YTMU_OnlinePlayerDidStartPlayingNotification;
+#endif
 
 extern BOOL gIsOfflineUpdatingNowPlayingInfo;
 
@@ -50,7 +52,9 @@ extern BOOL gIsOfflineUpdatingNowPlayingInfo;
 - (void)toggleShuffle;
 - (void)cycleRepeatMode;
 - (void)updatePlaylist:(NSArray<NSString *> *)playlist;
+#if !defined(MUSIC_ATTEMPT_STANDALONE)
 - (void)markOnlinePlayerActive;
+#endif
 - (NSURL *)downloadsDirectoryURL;
 - (NSURL *)fileURLForAudioName:(NSString *)name;
 - (UIImage *)artworkForAudioName:(NSString *)name;

@@ -1,0 +1,50 @@
+name: Build standalone Music-attempt IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Check out Music-attempt
+        uses: actions/checkout@v6
+        with:
+          path: project
+
+      - name: Install build tools
+        run: brew install make ldid
+
+      - name: Check out Theos
+        uses: actions/checkout@v6
+        with:
+          repository: theos/theos
+          ref: 9bc73406cf80b711ef4d02c15ff1dedc4478a275
+          submodules: recursive
+          path: theos
+
+      - name: Install iOS SDK
+        run: |
+          git clone --quiet --no-checkout --depth=1 --filter=blob:none --sparse https://github.com/theos/sdks.git
+          git -C sdks sparse-checkout set --no-cone '/iPhoneOS16.5.sdk/'
+          git -C sdks fetch --quiet --depth=1 origin 0222fd5413cf4b9af096f37b4621afa2688572f7
+          git -C sdks checkout --quiet --detach FETCH_HEAD
+          mv sdks/iPhoneOS16.5.sdk theos/sdks/
+
+      - name: Build standalone IPA
+        working-directory: project
+        env:
+          THEOS: ${{ github.workspace }}/theos
+        run: |
+          gmake -f Makefile.standalone -j4 standalone-ipa FINALPACKAGE=1
+          unzip -t packages/MusicAttempt.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MusicAttempt-IPA
+          path: project/packages/MusicAttempt.ipa
+          if-no-files-found: error

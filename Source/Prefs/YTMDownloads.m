@@ -5,9 +5,13 @@
 #import "../Player/YTMOfflinePlayerViewController.h"
 #import "../Utils/YTMDownloadMetadata.h"
 
+#if !defined(MUSIC_ATTEMPT_STANDALONE)
+#import "../Headers/YTAlertView.h"
+
 @interface UIViewController (YTMNativePlayer)
 + (void)ytm_playVideoWithID:(NSString *)videoId fromSender:(id)sender;
 @end
+#endif
 
 @interface YTMDownloads ()
 @property (nonatomic) YTMSettingsLayout musicLayout;
@@ -99,8 +103,13 @@
     };
     [self.view addSubview:self.miniPlayerView];
 
+#if defined(MUSIC_ATTEMPT_STANDALONE)
+    CGFloat headerInset = 0;
+#else
+    CGFloat headerInset = 54;
+#endif
     [NSLayoutConstraint activateConstraints:@[
-        [self.tableView.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:54],
+        [self.tableView.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:headerInset],
         [self.tableView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.tableView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [self.tableView.bottomAnchor constraintEqualToAnchor:self.miniPlayerView.topAnchor],
@@ -211,8 +220,7 @@
     }
 
     NSSet *filesToDelete = [self.selectedAudioFiles copy];
-    NSURL *documentsURL = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] lastObject];
-    NSURL *downloadsURL = [documentsURL URLByAppendingPathComponent:@"YTMusicUltimate" isDirectory:YES];
+    NSURL *downloadsURL = [YTMOfflinePlayerManager.sharedManager downloadsDirectoryURL];
     NSFileManager *fileManager = [NSFileManager defaultManager];
 
     for (NSString *fileName in filesToDelete) {
@@ -236,7 +244,12 @@
 - (void)maybeShowEmptyState {
     if (self.audioFiles.count == 0 && self.segmentedControl.selectedSegmentIndex == 0) {
         if (!self.imageView) {
-            self.imageView = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"yt_outline_audio_48pt" inBundle:[NSBundle mainBundle] compatibleWithTraitCollection:nil]];
+            UIImage *emptyIcon = nil;
+#if !defined(MUSIC_ATTEMPT_STANDALONE)
+            emptyIcon = [UIImage imageNamed:@"yt_outline_audio_48pt" inBundle:NSBundle.mainBundle compatibleWithTraitCollection:nil];
+#endif
+            if (!emptyIcon) emptyIcon = [UIImage systemImageNamed:@"music.note.list"];
+            self.imageView = [[UIImageView alloc] initWithImage:emptyIcon];
             self.imageView.contentMode = UIViewContentModeScaleAspectFit;
             self.imageView.tintColor = [[UIColor whiteColor] colorWithAlphaComponent:0.8];
             self.imageView.translatesAutoresizingMaskIntoConstraints = NO;
@@ -477,7 +490,9 @@
             button.configuration = configuration;
         }
     } else {
+#if !defined(MUSIC_ATTEMPT_STANDALONE)
         button.contentEdgeInsets = UIEdgeInsetsMake(10, 8, 10, 8);
+#endif
         [button setTitle:icon ? [@" " stringByAppendingString:title] : title forState:UIControlStateNormal];
         [button setImage:icon forState:UIControlStateNormal];
         [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
@@ -1038,6 +1053,9 @@
                 return;
             }
 
+#if defined(MUSIC_ATTEMPT_STANDALONE)
+            [self startLibraryPlaybackAtIndex:indexPath.row shuffle:NO];
+#else
             NSString *videoId = [YTMDownloadMetadata videoIdForFileName:fileName];
             if (!videoId.length || (self.selectedPlaylistFilter && self.musicLayout != YTMSettingsLayoutSystem)) {
                 [self startLibraryPlaybackAtIndex:indexPath.row shuffle:NO];
@@ -1064,6 +1082,7 @@
             YTMOfflinePlayerViewController *playerVC = [[YTMOfflinePlayerViewController alloc] init];
             playerVC.modalPresentationStyle = UIModalPresentationFullScreen;
             [self presentViewController:playerVC animated:YES completion:nil];
+#endif
         }
 
         if (indexPath.section == 1) {
@@ -1190,6 +1209,8 @@
     }
     
     [sheet addAction:[UIAlertAction actionWithTitle:LOC(@"CANCEL") style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = self.tableView;
+    sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.tableView.bounds), CGRectGetMidY(self.tableView.bounds), 1, 1);
     [self presentViewController:sheet animated:YES completion:nil];
 }
 
@@ -1232,6 +1253,8 @@
     }]];
     
     [sheet addAction:[UIAlertAction actionWithTitle:LOC(@"CANCEL") style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = self.tableView;
+    sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.tableView.bounds), CGRectGetMidY(self.tableView.bounds), 1, 1);
     [self presentViewController:sheet animated:YES completion:nil];
 }
 
@@ -1239,9 +1262,9 @@
 
 - (void)showDeleteAlertForFile:(NSString *)fileName indexPath:(NSIndexPath *)indexPath {
     void (^deleteBlock)(void) = ^{
-        NSURL *documentsURL = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] lastObject];
-        NSURL *fileURL = [documentsURL URLByAppendingPathComponent:[NSString stringWithFormat:@"YTMusicUltimate/%@", fileName]];
-        NSURL *artworkURL = [documentsURL URLByAppendingPathComponent:[NSString stringWithFormat:@"YTMusicUltimate/%@.png", [fileName stringByDeletingPathExtension]]];
+        NSURL *directory = [YTMOfflinePlayerManager.sharedManager downloadsDirectoryURL];
+        NSURL *fileURL = [directory URLByAppendingPathComponent:fileName];
+        NSURL *artworkURL = [directory URLByAppendingPathComponent:[fileName.stringByDeletingPathExtension stringByAppendingPathExtension:@"png"]];
 
         [[NSFileManager defaultManager] removeItemAtURL:fileURL error:nil];
         [[NSFileManager defaultManager] removeItemAtURL:artworkURL error:nil];
@@ -1258,6 +1281,7 @@
         [self maybeShowEmptyState];
     };
 
+#if !defined(MUSIC_ATTEMPT_STANDALONE)
     Class alertClass = NSClassFromString(@"YTAlertView");
     if (alertClass && [alertClass respondsToSelector:@selector(confirmationDialogWithActionHandler:actionTitle:)]) {
         SEL sel = @selector(confirmationDialogWithActionHandler:actionTitle:);
@@ -1267,7 +1291,10 @@
         alertView.title = @"YTMusicUltimate";
         alertView.subtitle = [NSString stringWithFormat:LOC(@"DELETE_MESSAGE"), [fileName stringByDeletingPathExtension]];
         [alertView show];
-    } else {
+        return;
+    }
+#endif
+    {
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Delete File" message:[fileName stringByDeletingPathExtension] preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:LOC(@"CANCEL") style:UIAlertActionStyleCancel handler:nil]];
         [alert addAction:[UIAlertAction actionWithTitle:LOC(@"DELETE") style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull action) {
@@ -1278,22 +1305,22 @@
 }
 
 - (void)shareAll:(NSIndexPath *)indexPath {
-    NSURL *documentsURL = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] lastObject];
     NSMutableArray *fileURLs = [NSMutableArray array];
 
     for (NSString *fileName in self.audioFiles) {
-        NSURL *fileURL = [documentsURL URLByAppendingPathComponent:[NSString stringWithFormat:@"YTMusicUltimate/%@", fileName]];
+        NSURL *fileURL = [YTMOfflinePlayerManager.sharedManager fileURLForAudioName:fileName];
         [fileURLs addObject:fileURL];
     }
 
     UIActivityViewController *activityViewController = [[UIActivityViewController alloc] initWithActivityItems:fileURLs applicationActivities:nil];
+    activityViewController.popoverPresentationController.sourceView = self.tableView;
+    activityViewController.popoverPresentationController.sourceRect = [self.tableView rectForRowAtIndexPath:indexPath];
     [self presentViewController:activityViewController animated:YES completion:nil];
 }
 
 - (void)removeAll {
     void (^removeAllBlock)(void) = ^{
-        NSURL *documentsURL = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] lastObject];
-        NSURL *downloadsURL = [documentsURL URLByAppendingPathComponent:@"YTMusicUltimate"];
+        NSURL *downloadsURL = [YTMOfflinePlayerManager.sharedManager downloadsDirectoryURL];
 
         NSError *error;
         NSArray *allFiles = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:downloadsURL.path error:&error];
@@ -1309,6 +1336,7 @@
         [self maybeShowEmptyState];
     };
 
+#if !defined(MUSIC_ATTEMPT_STANDALONE)
     Class alertClass = NSClassFromString(@"YTAlertView");
     if (alertClass && [alertClass respondsToSelector:@selector(confirmationDialogWithActionHandler:actionTitle:)]) {
         SEL sel = @selector(confirmationDialogWithActionHandler:actionTitle:);
@@ -1318,7 +1346,10 @@
         alertView.title = @"YTMusicUltimate";
         alertView.subtitle = LOC(@"DELETE_ALL_MESSAGE");
         [alertView show];
-    } else {
+        return;
+    }
+#endif
+    {
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Delete All" message:@"Are you sure you want to delete all downloaded files?" preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:LOC(@"CANCEL") style:UIAlertActionStyleCancel handler:nil]];
         [alert addAction:[UIAlertAction actionWithTitle:LOC(@"DELETE_ALL") style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull action) {

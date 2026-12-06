@@ -4,7 +4,7 @@
 typedef void (^YTMMusicSourceSelection)(NSArray<NSURL *> *files);
 
 @protocol YTMMusicSource <NSObject>
-@property (nonatomic, readonly) NSString *title;
+@property (nonatomic, copy, readonly) NSString *title;
 - (UIViewController *)makePickerWithSelection:(YTMMusicSourceSelection)selection;
 @end
 

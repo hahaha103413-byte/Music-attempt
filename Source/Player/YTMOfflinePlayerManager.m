@@ -1,11 +1,14 @@
 #import "YTMOfflinePlayerManager.h"
+#import "../Utils/YTMLibraryPath.h"
 #import <AVFoundation/AVFoundation.h>
 
 NSString * const YTMOfflinePlayerStateDidChangeNotification = @"YTMOfflinePlayerStateDidChangeNotification";
 NSString * const YTMOfflinePlayerTrackDidChangeNotification = @"YTMOfflinePlayerTrackDidChangeNotification";
 NSString * const YTMOfflinePlayerTimeDidChangeNotification = @"YTMOfflinePlayerTimeDidChangeNotification";
+#if !defined(MUSIC_ATTEMPT_STANDALONE)
 NSString * const YTMU_PauseOnlinePlayerNotification = @"YTMU_PauseOnlinePlayerNotification";
 NSString * const YTMU_OnlinePlayerDidStartPlayingNotification = @"YTMU_OnlinePlayerDidStartPlayingNotification";
+#endif
 
 BOOL gIsOfflineUpdatingNowPlayingInfo = NO;
 
@@ -66,20 +69,25 @@ BOOL gIsOfflineUpdatingNowPlayingInfo = NO;
                                                      name:AVPlayerItemDidPlayToEndTimeNotification
                                                    object:nil];
                                                    
+#if !defined(MUSIC_ATTEMPT_STANDALONE)
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(markOnlinePlayerActive)
                                                      name:YTMU_OnlinePlayerDidStartPlayingNotification
                                                    object:nil];
+#endif
     }
     return self;
 }
 
+#if !defined(MUSIC_ATTEMPT_STANDALONE)
 - (void)markOnlinePlayerActive {
     self.isOfflinePlayerActive = NO;
     if (self.isPlaying) {
         [self pause];
     }
 }
+
+#endif
 
 - (void)dealloc {
     [self removeTimeObserver];
@@ -102,17 +110,20 @@ static NSString * const YTMRecentDownloadsKey = @"YTMusicUltimateRecentDownloads
 }
 
 - (void)playPlaylist:(NSArray<NSString *> *)playlist startIndex:(NSInteger)index {
-    if (!playlist || playlist.count == 0) return;
-    
-    self.isOfflinePlayerActive = YES;
-    self.playlist = [playlist copy];
-    [self rebuildShuffleIndices];
-    
-    if (index < 0 || index >= self.playlist.count) {
-        index = 0;
+    if (!playlist.count) return;
+    NSUInteger requested = index >= 0 && (NSUInteger)index < playlist.count ? (NSUInteger)index : 0;
+    NSString *selected = playlist[requested];
+    NSMutableArray<NSString *> *playable = [NSMutableArray array];
+    for (NSString *name in playlist) {
+        if ([NSFileManager.defaultManager fileExistsAtPath:[self fileURLForAudioName:name].path]) [playable addObject:name];
     }
-    
-    [self playTrackAtIndex:index];
+    if (!playable.count) return;
+
+    self.playlist = [playable copy];
+    NSUInteger validIndex = [playable indexOfObject:selected];
+    self.currentIndex = validIndex == NSNotFound ? 0 : validIndex;
+    [self rebuildShuffleIndices];
+    [self playTrackAtIndex:self.currentIndex];
 }
 
 - (void)updatePlaylist:(NSArray<NSString *> *)playlist {
@@ -138,22 +149,21 @@ static NSString * const YTMRecentDownloadsKey = @"YTMusicUltimateRecentDownloads
 - (void)playTrackAtIndex:(NSInteger)index {
     if (index < 0 || index >= self.playlist.count) return;
     
-    self.isOfflinePlayerActive = YES;
-    [self setupAudioSession];
-    
-    self.currentIndex = index;
-    self.currentFileName = self.playlist[index];
-    
-    [self parseTrackMetadataForFile:self.currentFileName];
-    
-    NSURL *fileURL = [self fileURLForAudioName:self.currentFileName];
-    if (!fileURL || ![[NSFileManager defaultManager] fileExistsAtPath:fileURL.path]) {
-        return;
-    }
-    
+    NSString *fileName = self.playlist[index];
+    NSURL *fileURL = [self fileURLForAudioName:fileName];
+    if (![NSFileManager.defaultManager fileExistsAtPath:fileURL.path]) return;
+
     AVPlayerItem *playerItem = [AVPlayerItem playerItemWithURL:fileURL];
     if (!playerItem) return;
-    
+
+    self.isOfflinePlayerActive = YES;
+    [self setupAudioSession];
+    self.currentIndex = index;
+    self.currentFileName = fileName;
+    self.currentTime = 0;
+    self.duration = 0;
+    [self parseTrackMetadataForFile:fileName];
+
     if (self.player) {
         [self removeTimeObserver];
         [self.player replaceCurrentItemWithPlayerItem:playerItem];
@@ -161,7 +171,9 @@ static NSString * const YTMRecentDownloadsKey = @"YTMusicUltimateRecentDownloads
         self.player = [AVPlayer playerWithPlayerItem:playerItem];
     }
     
+#if !defined(MUSIC_ATTEMPT_STANDALONE)
     [[NSNotificationCenter defaultCenter] postNotificationName:YTMU_PauseOnlinePlayerNotification object:nil];
+#endif
     
     [self addTimeObserver];
     [self.player play];
@@ -183,7 +195,9 @@ static NSString * const YTMRecentDownloadsKey = @"YTMusicUltimateRecentDownloads
     self.isOfflinePlayerActive = YES;
     if (self.player) {
         [self setupAudioSession];
+#if !defined(MUSIC_ATTEMPT_STANDALONE)
         [[NSNotificationCenter defaultCenter] postNotificationName:YTMU_PauseOnlinePlayerNotification object:nil];
+#endif
         [self.player play];
         self.isPlaying = YES;
         [self updateNowPlayingInfo];
@@ -350,8 +364,7 @@ static NSString * const YTMRecentDownloadsKey = @"YTMusicUltimateRecentDownloads
 }
 
 - (NSURL *)downloadsDirectoryURL {
-    NSURL *documentsURL = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] lastObject];
-    return [documentsURL URLByAppendingPathComponent:@"YTMusicUltimate"];
+    return YTMLibraryDirectory();
 }
 
 - (NSURL *)fileURLForAudioName:(NSString *)name {

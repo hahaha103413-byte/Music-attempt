@@ -3,7 +3,11 @@
 static NSString * const YTMSettingsLayoutKey = @"YTMusicUltimateSettingsLayout";
 
 YTMSettingsLayout YTMCurrentSettingsLayout(void) {
-    NSInteger value = [NSUserDefaults.standardUserDefaults integerForKey:YTMSettingsLayoutKey];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+#if defined(MUSIC_ATTEMPT_STANDALONE)
+    if (![defaults objectForKey:YTMSettingsLayoutKey]) return YTMSettingsLayoutStudio;
+#endif
+    NSInteger value = [defaults integerForKey:YTMSettingsLayoutKey];
     switch (value) {
         case YTMSettingsLayoutStudio:
         case YTMSettingsLayoutHiFi:

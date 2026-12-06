@@ -1,0 +1,305 @@
+package com.musicattempt.player;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.media.MediaMetadataRetriever;
+import android.net.Uri;
+import android.provider.OpenableColumns;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.UUID;
+
+final class MusicLibrary {
+    static final class Track {
+        final String id, title, artist;
+
+        Track(String id, String title, String artist) {
+            this.id = id;
+            this.title = title;
+            this.artist = artist;
+        }
+    }
+
+    static final class Module {
+        final String name, link, provider;
+
+        Module(String name, String link, String provider) {
+            this.provider = provider;
+            this.name = name;
+            this.link = link;
+        }
+    }
+
+    private static MusicLibrary instance;
+    static synchronized MusicLibrary get(Context context) {
+        if (instance == null) instance = new MusicLibrary(context.getApplicationContext());
+        return instance;
+    }
+
+    private final Context context;
+    private final SharedPreferences prefs;
+    private final File directory;
+
+    private MusicLibrary(Context context) {
+        this.context = context;
+        prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE);
+        directory = new File(context.getFilesDir(), "audio");
+        File[] pending = directory.listFiles();
+        if (pending != null) for (File file : pending) {
+            String name = file.getName();
+            if (name.startsWith("import-")) {
+                file.delete();
+            } else if (name.endsWith(".deleting")) {
+                String id = name.substring(0, name.length() - ".deleting".length());
+                JSONArray entries = array("tracks");
+                boolean stillListed = false;
+                for (int i = 0; i < entries.length(); i++) {
+                    JSONObject entry = entries.optJSONObject(i);
+                    if (entry != null && id.equals(entry.optString("id"))) { stillListed = true; break; }
+                }
+                if (stillListed) file.renameTo(file(id));
+                else file.delete();
+            }
+        }
+    }
+
+    private JSONArray array(String key) {
+        try { return new JSONArray(prefs.getString(key, "[]")); }
+        catch (JSONException e) { return new JSONArray(); }
+    }
+
+    private JSONObject playlists() {
+        try { return new JSONObject(prefs.getString("playlists", "{}")); }
+        catch (JSONException e) { return new JSONObject(); }
+    }
+
+    File file(String id) { return new File(directory, id); }
+
+    synchronized List<Track> tracks() {
+        JSONArray entries = array("tracks");
+        List<Track> result = new ArrayList<>();
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject item = entries.optJSONObject(i);
+            if (item == null) continue;
+            String id = item.optString("id");
+            if (!id.isEmpty() && file(id).isFile()) result.add(new Track(id, item.optString("title"), item.optString("artist")));
+        }
+        return result;
+    }
+
+    synchronized Track track(String id) {
+        for (Track track : tracks()) if (track.id.equals(id)) return track;
+        return null;
+    }
+
+    synchronized List<Module> modules() {
+        List<Module> result = new ArrayList<>();
+        JSONArray entries = array("modules");
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject item = entries.optJSONObject(i);
+            if (item != null) result.add(new Module(item.optString("name"), item.optString("link"), item.optString("provider")));
+        }
+        return result;
+    }
+
+    synchronized void installModule(URI link, ModuleCatalog catalog) throws IOException {
+        List<Module> entries = modules();
+        entries.removeIf(m -> m.link.equals(link.toString()));
+        if (entries.size() >= 30) throw new IOException("Remove a module before installing another.");
+        entries.add(new Module(catalog.name, link.toString(), catalog.provider));
+        saveModules(entries);
+    }
+
+    synchronized void installEightSpineDirectory() throws IOException {
+        List<Module> entries = modules();
+        String cerberus = EightSpine.sourceLink(EightSpine.CERBERUS);
+        String qobuz = EightSpine.sourceLink(EightSpine.QOBUZ);
+        entries.removeIf(item -> EightSpine.CERBERUS.equals(item.provider) || EightSpine.QOBUZ.equals(item.provider));
+        if (entries.size() > 28) throw new IOException("Remove two modules before adding the 8Spine directory.");
+        entries.add(new Module(EightSpine.name(EightSpine.CERBERUS), cerberus, EightSpine.CERBERUS));
+        entries.add(new Module(EightSpine.name(EightSpine.QOBUZ), qobuz, EightSpine.QOBUZ));
+        saveModules(entries);
+    }
+
+    synchronized void removeModule(String link) throws IOException {
+        List<Module> entries = modules();
+        entries.removeIf(m -> m.link.equals(link));
+        saveModules(entries);
+    }
+
+    private void saveModules(List<Module> entries) throws IOException {
+        JSONArray value = new JSONArray();
+        try {
+            for (Module module : entries) value.put(new JSONObject().put("name", module.name).put("link", module.link).put("provider", module.provider));
+        } catch (JSONException e) { throw new IOException(e); }
+        if (!prefs.edit().putString("modules", value.toString()).commit()) throw new IOException("Couldn't save the module list.");
+    }
+
+    private interface AudioWriter { void write(FileOutputStream output) throws IOException; }
+
+    Track importSong(ModuleCatalog.Song song) throws IOException {
+        ModuleCatalog.Song resolved = song.provider.isEmpty() ? song : EightSpine.resolve(song);
+        return importAudio(resolved.format, resolved.title, resolved.artist,
+                output -> ModuleCatalog.download(resolved.url, output, ModuleCatalog.TRACK_LIMIT));
+    }
+
+    Track importFile(Uri uri) throws IOException {
+        String fileName = "";
+        try (Cursor cursor = context.getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) fileName = cursor.getString(0);
+        }
+        if (fileName == null) fileName = "";
+        String format = ModuleCatalog.formatForName(fileName);
+        if (format.isEmpty()) {
+            String mime = context.getContentResolver().getType(uri);
+            if ("audio/mpeg".equals(mime)) format = "mp3";
+            if ("audio/mp4".equals(mime) || "audio/x-m4a".equals(mime)) format = "m4a";
+        }
+        if (format.isEmpty()) throw new IOException("Choose an MP3 or M4A file.");
+        int dot = fileName.lastIndexOf('.');
+        String title = dot > 0 ? fileName.substring(0, dot) : fileName;
+        return importAudio(format, title, "", output -> {
+            try (InputStream input = context.getContentResolver().openInputStream(uri)) {
+                if (input == null) throw new IOException("The selected file is unavailable.");
+                ModuleCatalog.copy(input, output, ModuleCatalog.TRACK_LIMIT);
+            }
+        });
+    }
+
+    private Track importAudio(String format, String title, String artist, AudioWriter writer) throws IOException {
+        if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
+            throw new IOException("Couldn't create the music library.");
+        }
+        File staged = File.createTempFile("import-", "." + format, directory);
+        String id = UUID.randomUUID() + "." + format;
+        File destination = file(id);
+        try {
+            try (FileOutputStream output = new FileOutputStream(staged)) { writer.write(output); }
+            MediaMetadataRetriever metadata = new MediaMetadataRetriever();
+            try {
+                metadata.setDataSource(staged.getAbsolutePath());
+                if (!"yes".equals(metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO))) {
+                    throw new IOException("The file does not contain playable audio.");
+                }
+                if (artist.isEmpty()) {
+                    String tagged = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST);
+                    if (tagged != null) artist = tagged;
+                }
+                if (title.isEmpty()) {
+                    String tagged = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
+                    title = tagged == null ? "Imported track" : tagged;
+                }
+            } catch (RuntimeException e) {
+                throw new IOException("The file could not be opened as audio.", e);
+            } finally {
+                metadata.release();
+            }
+            Track track = new Track(id, title, artist);
+            synchronized (this) {
+                JSONArray value = array("tracks");
+                try { value.put(new JSONObject().put("id", id).put("title", title).put("artist", artist)); }
+                catch (JSONException e) { throw new IOException(e); }
+                if (!staged.renameTo(destination)) throw new IOException("Couldn't save the track.");
+                if (!prefs.edit().putString("tracks", value.toString()).commit()) {
+                    destination.delete();
+                    throw new IOException("Couldn't update the library.");
+                }
+            }
+            return track;
+        } finally {
+            staged.delete();
+        }
+    }
+
+    synchronized List<String> playlistNames() {
+        Iterator<String> keys = playlists().keys();
+        List<String> names = new ArrayList<>();
+        while (keys.hasNext()) names.add(keys.next());
+        names.sort(String.CASE_INSENSITIVE_ORDER);
+        return names;
+    }
+
+    synchronized List<Track> playlist(String name) {
+        List<Track> result = new ArrayList<>();
+        JSONArray ids = playlists().optJSONArray(name);
+        if (ids != null) for (int i = 0; i < ids.length(); i++) {
+            Track track = track(ids.optString(i));
+            if (track != null) result.add(track);
+        }
+        return result;
+    }
+
+    synchronized void createPlaylist(String name) throws IOException {
+        JSONObject value = playlists();
+        if (name.isEmpty()) throw new IOException("Enter a playlist name.");
+        if (value.has(name)) throw new IOException("That playlist already exists.");
+        writePlaylist(value, name, new JSONArray());
+    }
+
+    synchronized void addToPlaylist(String name, String id) throws IOException {
+        JSONObject value = playlists();
+        JSONArray ids = value.optJSONArray(name);
+        if (ids == null) throw new IOException("The playlist was removed.");
+        for (int i = 0; i < ids.length(); i++) if (id.equals(ids.optString(i))) return;
+        writePlaylist(value, name, ids.put(id));
+    }
+
+    synchronized void removeFromPlaylist(String name, String id) throws IOException {
+        JSONObject value = playlists();
+        JSONArray ids = value.optJSONArray(name);
+        if (ids == null) return;
+        JSONArray remaining = new JSONArray();
+        for (int i = 0; i < ids.length(); i++) if (!id.equals(ids.optString(i))) remaining.put(ids.optString(i));
+        writePlaylist(value, name, remaining);
+    }
+
+    synchronized void deleteTrack(String id) throws IOException {
+        File audio = file(id);
+        File staged = new File(directory, id + ".deleting");
+        if (!audio.isFile()) return;
+        if (!audio.renameTo(staged)) throw new IOException("Couldn't remove the audio file.");
+
+        JSONArray entries = array("tracks");
+        JSONArray remaining = new JSONArray();
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject item = entries.optJSONObject(i);
+            if (item != null && !id.equals(item.optString("id"))) remaining.put(item);
+        }
+        JSONObject lists = playlists();
+        try {
+            Iterator<String> names = lists.keys();
+            while (names.hasNext()) {
+                String name = names.next();
+                JSONArray tracks = lists.getJSONArray(name);
+                JSONArray kept = new JSONArray();
+                for (int i = 0; i < tracks.length(); i++) if (!id.equals(tracks.optString(i))) kept.put(tracks.optString(i));
+                lists.put(name, kept);
+            }
+            if (!prefs.edit().putString("tracks", remaining.toString()).putString("playlists", lists.toString()).commit()) {
+                throw new IOException("Couldn't update the library.");
+            }
+        } catch (JSONException | IOException e) {
+            staged.renameTo(audio);
+            throw new IOException("Couldn't update the library.", e);
+        }
+        staged.delete();
+    }
+
+    private void writePlaylist(JSONObject value, String name, JSONArray ids) throws IOException {
+        try { value.put(name, ids); }
+        catch (JSONException e) { throw new IOException(e); }
+        if (!prefs.edit().putString("playlists", value.toString()).commit()) throw new IOException("Couldn't save the playlist.");
+    }
+}

@@ -6,12 +6,23 @@
 
 # Music-attempt
 
-Music-attempt is a fork of [MaxMusic](https://github.com/Mark02-2012/MaxMusic) and [YTMusicUltimate](https://github.com/dayanch96/YTMusicUltimate) for YouTube Music on iOS. It adds a Downloads library, offline playback, and installable links to online music catalogs.
+Music-attempt is a standalone iOS and Android music library and offline player for files you own and tracks from user-installed HTTPS modules. The standalone app has its own library, playlists, and settings. It grew out of the [MaxMusic](https://github.com/Mark02-2012/MaxMusic) and [YTMusicUltimate](https://github.com/dayanch96/YTMusicUltimate) projects.
 
-## What’s in this fork
+> **Vibe-coded project.** Music-attempt was built with AI assistance. These are experimental preview builds, and on-device testing is still pending.
+
+## Downloads
+
+| Platform | Preview build | Installation |
+| --- | --- | --- |
+| iOS 15+ (arm64) | [MusicAttempt.ipa](https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.0.0/MusicAttempt.ipa) | Sign or re-sign with a compatible iOS sideloading tool. |
+| Android 8+ (API 26) | [MusicAttempt.apk](https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.0.0/MusicAttempt.apk) | Debug-signed APK for sideloading. |
+
+See the [v1.0.0 preview release](https://github.com/hahaha103413-byte/Music-attempt/releases/tag/v1.0.0) for verification details and checksums.
+
+## What’s in the app
 
 - **Downloads Home** has library shortcuts, recently played tracks, and a mini-player. Playlist pages include cover mosaics and controls to play, shuffle, add, sort, and remove tracks.
-- **App layouts** include System, Studio, and Hi-Fi. Choose one in **YTMusicUltimate → App layout**. Studio and Hi-Fi show the Downloads dashboard and playlist pages.
+- **App layouts** include System, Studio, and Hi-Fi. Choose one from **Layout** in the navigation bar. Studio and Hi-Fi show the dashboard and playlist pages.
 - **Music sources** can import local audio through Files or download individual tracks from an installed HTTPS catalog. Both routes add MP3 or M4A files to the same library.
 
 | Downloads Home and playlist detail | Downloads library and offline player |
@@ -22,23 +33,43 @@ Music-attempt is a fork of [MaxMusic](https://github.com/Mark02-2012/MaxMusic) a
 
 ## Install or build
 
-This repository builds an arm64 iOS tweak. A rootful or rootless package must match your jailbreak. The sideloading build produces a tweak package for IPA assembly through the [IPA workflow](.github/workflows/main.yml). That workflow requires a compatible YouTube Music IPA. The [DEB workflow](.github/workflows/debgenerator.yml) builds the tweak package separately.
+The standalone app targets **arm64 devices running iOS 15 or later**. Build it with Theos, the iOS 16.5 SDK, and an iOS-capable toolchain:
+
+```sh
+make -f Makefile.standalone -j4 standalone-ipa FINALPACKAGE=1
+```
+
+The output is `packages/MusicAttempt.ipa`. The [standalone GitHub Actions workflow](.github/workflows/standalone.yml) can also build it. For installation on a standard iPhone, use an iOS signing and sideloading tool or a development provisioning setup. Existing tweak downloads and settings live in the host app’s separate container. Export tracks you want to keep and import them through Files.
+
+The legacy YouTube Music tweak is still available as a separate build through the [IPA workflow](.github/workflows/main.yml) and [DEB workflow](.github/workflows/debgenerator.yml).
 
 Upstream releases and prior versions are available from [MaxMusic](https://github.com/Mark02-2012/MaxMusic/releases) and [YTMusicUltimate](https://github.com/ginsudev/YTMusicUltimate/releases). Use this repository’s source to build the features documented here.
 
+## Android APK
+
+Music-attempt also runs as a standalone Android app on **Android 8.0 (API 26) or later**. Open **Modules → Add Module Link** to install the same HTTPS JSON catalogs as iOS, or use **Add music → Files** to import MP3 and M4A files. Imported songs play from the offline Library, and the Playlists tab groups them for playback or shuffle.
+
+To build the APK, install a JDK, Android SDK Platform 35, and Android Build Tools 35.0.0. Set `ANDROID_SDK_ROOT` to the SDK directory and run:
+
+```sh
+bash Android/build-apk.sh
+```
+
+The script writes `packages/MusicAttempt.apk`, signed with a local debug key for sideloading. Use the same key for updates to an existing Android installation.
+
 ## Bug reporting
 
-Use [this repository’s Issues page](https://github.com/hahaha103413-byte/Music-attempt/issues). Include your iOS and YouTube Music versions, install method, selected layout, and steps to reproduce the issue.
+Use [this repository’s Issues page](https://github.com/hahaha103413-byte/Music-attempt/issues). Include your iOS version, install method, selected layout, and steps to reproduce the issue. For legacy tweak reports, include the YouTube Music version.
 
 ## Import music from Files
 
-In YouTube Music, open **Downloads** and tap the folder-plus icon. In Studio and Hi-Fi layouts, you can also tap **Add music** on Downloads Home. Choose **Files**, then select one or more MP3 or M4A files from a location such as On My iPhone or iCloud Drive. Imports appear under Tracks and can play offline or be added to playlists. If an import shares a name with a track already in your library, the app saves it under a numbered filename.
+Open Music-attempt and tap the folder-plus icon in the library. In Studio and Hi-Fi layouts, you can also tap **Add music** on Home. Choose **Files**, then select one or more MP3 or M4A files from a location such as On My iPhone or iCloud Drive. Imports appear under Tracks and can play offline or be added to playlists. If an import shares a name with a track already in your library, the app saves it under a numbered filename.
 
 Files is the first built-in music source. Developers can add another source by implementing the `YTMMusicSource` interface and registering it in `YTMBuiltInMusicSources()`. The source supplies local audio files, and the shared importer validates and saves them.
 
 ## Install a music module link
 
-Open **Downloads → Music sources → Add Module Link** and paste an HTTPS URL that serves a version 1 JSON manifest. Open the installed module in **Music sources**, search its catalog by title or artist, and tap a track to import it. The catalog refreshes every time you open the module. To uninstall it, open the module and tap **Remove**. Previously imported tracks stay in Downloads.
+Open **Music sources → Add Module Link** and paste an HTTPS URL that serves a version 1 JSON manifest. Open the installed module in **Music sources**, search its catalog by title or artist, and tap a track to import it. The catalog refreshes every time you open the module. To uninstall it, open the module and tap **Remove**. Previously imported tracks stay in Downloads.
 
 Host a JSON file like this on an HTTPS server and replace the URLs with direct links to MP3 or M4A files you can share:
 
@@ -64,18 +95,28 @@ Host a JSON file like this on an HTTPS server and replace the URLs with direct l
 
 `artist` is optional. Include `format` when the URL path has no MP3 or M4A extension. Direct audio links and redirects must use HTTPS. Modules can list up to 1,000 tracks, with a 512 KiB manifest limit and a 100 MiB limit per track. This format describes catalogs and audio links. It does not execute scripts or fetch songs from streaming-page URLs.
 
+## 8Spine modules
+
+Paste `https://8spine-modules.pages.dev/` in **Add Module Link** to add the **Cerberus** and **Qobuz (Squid.wtf)** adapters. Open either module and submit a title or artist search. Imports use the provider's direct MP3 or M4A downloads when available. Links to the corresponding published `.8spine` files also work.
+
+Other JavaScript modules and Torrentio/TorBox are outside this compatibility set. The apps use native adapters for the two supported modules.
+
+### 8Spine credits
+
+Full credit for the original 8Spine module system and the Module Library goes to the **8Spine developers and contributors**, including [morgk2](https://github.com/morgk2). The original **Cerberus** and **Qobuz (Squid.wtf)** modules were authored by **Jawsh (Jawsh777)**. Music-attempt's adapters were built using the published module sources. [8Spine Module Library](https://8spine-modules.pages.dev/) · [8Spine releases](https://github.com/morgk2/8spine-releases) · [Jawsh777’s original modules](https://github.com/Jawsh777/8spine-modules)
+
 ## Validation
 
-The Cloud build check compiles the full arm64 tweak with Theos and the iOS 16.5 SDK, then checks the package metadata, file layout, host-app filter, and embedded binary signature. The checks cover rootful, rootless, and rootless with sideloading hooks. Cloud runs Linux, so the following checks still require a compatible iPhone with YouTube Music installed:
+Both preview builds passed package checks. The IPA was checked for its standalone arm64 executable and linked libraries, and the APK passed signature verification. Host tests recognized the published Cerberus and Qobuz module files and exercised search and direct-download responses with fixtures. Live provider downloads and on-device playback still need testing. On a compatible iOS or Android device, check:
 
-- Open settings and switch between System, Studio, and Hi-Fi. Reopen Downloads and verify the chosen layout persists.
+- On iOS, switch between System, Studio, and Hi-Fi from the Layout menu. Reopen Downloads and verify the chosen layout persists.
 - Import MP3 and M4A files from Files. Try duplicate filenames and an invalid audio file, then verify playback and library state.
 - Install an HTTPS module link, search its catalog, import a track, and remove the module. Confirm the imported track stays in Downloads.
 - Create a playlist, add and remove tracks, sort it, and test Play and Shuffle. Check the mini-player, queue, seeking, repeat, and playback with the phone locked.
 
 Music-attempt is an independent modification. Google, YouTube Music, and their marks belong to their respective owners.
 
-## How to build a YTMusicUltimate and MaxMusic IPA by yourself using Github actions
+## Legacy tweak: build a YTMusicUltimate or MaxMusic IPA using GitHub Actions
 
 >[!NOTE]
 >If this is your first time here, start from step 1.

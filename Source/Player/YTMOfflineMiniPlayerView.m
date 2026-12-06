@@ -1,5 +1,6 @@
 #import "YTMOfflineMiniPlayerView.h"
 #import "YTMOfflinePlayerManager.h"
+#import "YTMOfflinePlayerViewController.h"
 #import "../Prefs/YTMSettingsAppearance.h"
 
 @interface YTMOfflineMiniPlayerView ()
@@ -179,19 +180,17 @@
     
     if (self.onTapExpandBlock) {
         self.onTapExpandBlock();
-    } else {
-        UIViewController *topVC = [UIApplication sharedApplication].keyWindow.rootViewController;
-        while (topVC.presentedViewController) {
-            topVC = topVC.presentedViewController;
-        }
-        if (![topVC isKindOfClass:NSClassFromString(@"YTMOfflinePlayerViewController")]) {
-            Class playerClass = NSClassFromString(@"YTMOfflinePlayerViewController");
-            if (playerClass) {
-                UIViewController *playerVC = [[playerClass alloc] init];
-                playerVC.modalPresentationStyle = UIModalPresentationFullScreen;
-                [topVC presentViewController:playerVC animated:YES completion:nil];
-            }
-        }
+        return;
+    }
+
+    UIViewController *presenter = self.window.rootViewController;
+    while (presenter.presentedViewController) {
+        presenter = presenter.presentedViewController;
+    }
+    if (presenter && ![presenter isKindOfClass:YTMOfflinePlayerViewController.class]) {
+        YTMOfflinePlayerViewController *player = [[YTMOfflinePlayerViewController alloc] init];
+        player.modalPresentationStyle = UIModalPresentationFullScreen;
+        [presenter presentViewController:player animated:YES completion:nil];
     }
 }
 

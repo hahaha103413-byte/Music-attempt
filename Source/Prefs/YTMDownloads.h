@@ -1,8 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <AVKit/AVKit.h>
-#import "../Headers/YTAlertView.h"
-#import "../Headers/YTMToastController.h"
 #import "../Headers/Localization.h"
 
 #import "../Player/YTMOfflineMiniPlayerView.h"

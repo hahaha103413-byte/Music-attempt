@@ -1,6 +1,9 @@
 #import "YTMMusicSource.h"
 #import "../Player/YTMOfflinePlayerManager.h"
 #import <AVFoundation/AVFoundation.h>
+#if defined(MUSIC_ATTEMPT_STANDALONE)
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#endif
 
 @interface YTMFilesMusicPicker : UIDocumentPickerViewController <UIDocumentPickerDelegate>
 @property (nonatomic, copy) YTMMusicSourceSelection selection;
@@ -39,8 +42,12 @@
 }
 
 - (UIViewController *)makePickerWithSelection:(YTMMusicSourceSelection)selection {
+#if defined(MUSIC_ATTEMPT_STANDALONE)
+    YTMFilesMusicPicker *picker = [[YTMFilesMusicPicker alloc] initForOpeningContentTypes:@[UTTypeMP3, UTTypeMPEG4Audio] asCopy:YES];
+#else
     YTMFilesMusicPicker *picker = [[YTMFilesMusicPicker alloc] initWithDocumentTypes:@[@"public.mp3", @"public.mpeg-4-audio", @"com.apple.m4a-audio"]
                                                                             inMode:UIDocumentPickerModeImport];
+#endif
     picker.allowsMultipleSelection = YES;
     picker.delegate = picker;
     picker.selection = selection;
