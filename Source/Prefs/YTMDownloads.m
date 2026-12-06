@@ -308,12 +308,9 @@
 
     NSArray *allFiles = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:downloadsURL.path error:nil];
 
-    NSPredicate *m4aPredicate = [NSPredicate predicateWithFormat:@"SELF ENDSWITH[c] '.m4a'"];
-    NSPredicate *mp3Predicate = [NSPredicate predicateWithFormat:@"SELF ENDSWITH[c] '.mp3'"];
-    NSPredicate *predicate = [NSCompoundPredicate orPredicateWithSubpredicates:@[m4aPredicate, mp3Predicate]];
-
-    NSPredicate *visible = [NSPredicate predicateWithFormat:@"NOT (SELF BEGINSWITH '.')"];
-    return [allFiles filteredArrayUsingPredicate:[NSCompoundPredicate andPredicateWithSubpredicates:@[predicate, visible]]];
+    return [allFiles filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *file, NSDictionary *bindings) {
+        return ![file hasPrefix:@"."] && [@[@"mp3", @"m4a", @"flac", @"wav", @"aac"] containsObject:file.pathExtension.lowercaseString];
+    }]];
 }
 
 - (void)refreshAudioFiles {
@@ -388,10 +385,10 @@
 
 - (void)promptForMusicModuleLink {
     UIAlertController *prompt = [UIAlertController alertControllerWithTitle:@"Add Module Link"
-                                                                    message:@"Enter the HTTPS link to a music catalog."
+                                                                    message:@"Paste an HTTPS module link or the 8Spine directory link."
                                                              preferredStyle:UIAlertControllerStyleAlert];
     [prompt addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.placeholder = @"https://example.com/module.json";
+        field.placeholder = @"https://8spine-modules.pages.dev/";
         field.keyboardType = UIKeyboardTypeURL;
         field.autocapitalizationType = UITextAutocapitalizationTypeNone;
         field.autocorrectionType = UITextAutocorrectionTypeNo;

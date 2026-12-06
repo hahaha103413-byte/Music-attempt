@@ -14,16 +14,16 @@ Music-attempt is a standalone iOS and Android music library and offline player f
 
 | Platform | Preview build | Installation |
 | --- | --- | --- |
-| iOS 15+ (arm64) | [MusicAttempt.ipa](https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.1.0/MusicAttempt.ipa) | Sign or re-sign with a compatible iOS sideloading tool. |
-| Android 8+ (API 26) | [MusicAttempt.apk](https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.1.0/MusicAttempt.apk) | Debug-signed APK for sideloading. |
+| iOS 15+ (arm64) | [MusicAttempt.ipa](https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.2.0/MusicAttempt.ipa) | Sign or re-sign with a compatible iOS sideloading tool. |
+| Android 8+ (API 26) | [MusicAttempt.apk](https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.2.0/MusicAttempt.apk) | Debug-signed APK for sideloading. |
 
-See the [v1.1.0 preview release](https://github.com/hahaha103413-byte/Music-attempt/releases/tag/v1.1.0) for verification details and checksums.
+See the [v1.2.0 preview release](https://github.com/hahaha103413-byte/Music-attempt/releases/tag/v1.2.0) for verification details and checksums.
 
 ## What’s in the app
 
 - **Downloads Home** has library shortcuts, recently played tracks, and a mini-player. Playlist pages include cover mosaics and controls to play, shuffle, add, sort, and remove tracks.
 - **App layouts** include System, Studio, and Hi-Fi. Choose one from **Layout** in the navigation bar. Studio and Hi-Fi show the dashboard and playlist pages.
-- **Music sources** can import local audio through Files or download individual tracks from an installed HTTPS catalog. Both routes add MP3 or M4A files to the same library.
+- **Music sources** can import local audio through Files or download tracks from installed JSON catalogs and 8Spine modules. Imported tracks appear in the same offline library.
 
 | Downloads Home and playlist detail | Downloads library and offline player |
 | --- | --- |
@@ -47,7 +47,7 @@ Upstream releases and prior versions are available from [MaxMusic](https://githu
 
 ## Android APK
 
-Music-attempt also runs as a standalone Android app on **Android 8.0 (API 26) or later**. Open **Modules → Add Module Link** to install the same HTTPS JSON catalogs as iOS, or use **Add music → Files** to import MP3 and M4A files. Imported songs play from the offline Library, and the Playlists tab groups them for playback or shuffle.
+Music-attempt also runs as a standalone Android app on **Android 8.0 (API 26) or later**. Open **Modules → Add Module Link** to install an HTTPS JSON catalog or 8Spine module, or use **Add music → Files** to import local audio. Imported songs play from the offline Library, and the Playlists tab groups them for playback or shuffle.
 
 To build the APK, install a JDK, Android SDK Platform 35, and Android Build Tools 35.0.0. Set `ANDROID_SDK_ROOT` to the SDK directory and run:
 
@@ -102,21 +102,23 @@ Download the [demo module file](https://github.com/hahaha103413-byte/Music-attem
 - **iOS:** Open **Music sources → Import Module File** and pick a file from Files. To export a module, open it and choose **Options → Save Module File**, then choose **Save to Files** or a share destination.
 - **Android:** Open **Modules → Import Module File** and pick a file. To export, open the module’s **⋯** menu and choose **Save Module File**.
 
-Both apps accept version 1 JSON catalogs and the supported Cerberus and Qobuz `.8spine` files, up to 512 KiB. Imported modules are copied into app storage, so the original file can be moved or deleted. A JSON file stores the catalog and its audio URLs. Import individual tracks to save them for offline playback.
+Both apps accept version 1 JSON catalogs and `.8spine` files up to 512 KiB. Imported modules are copied into app storage, so the original file can be moved or deleted. Import individual tracks to save them for offline playback.
 
 ## 8Spine modules
 
-Paste `https://8spine-modules.pages.dev/` in **Add Module Link** to add the **Cerberus** and **Qobuz (Squid.wtf)** adapters. Open either module and submit a title or artist search. Imports use the provider's direct MP3 or M4A downloads when available. Links to the corresponding published `.8spine` files also work.
+Paste `https://8spine-modules.pages.dev/` in **Add Module Link** to add the modules listed in the 8Spine directory. If the index is unavailable, the app adds **Cerberus**, **Qobuz (Squid.wtf)**, and **Torrentio Music (TorBox)** from the public repository snapshot. You can also paste a direct `.8spine` link or import the downloaded file.
 
-Other JavaScript modules and Torrentio/TorBox are outside this compatibility set. The apps use native adapters for the two supported modules.
+Open a module and search by title or artist. For Torrentio Music, enter your TorBox API key under **Settings** before resolving a track or opening **Cloud library**. You can also browse the files in an existing cloud item. The optional Prowlarr connection requires an HTTPS URL. Settings apply while the module is open, and its code receives the keys you enter for provider requests. Use module files from sources you trust.
+
+The runtime uses the 8Spine template-export format and calls its search and playback functions. It imports direct HTTPS audio files in supported formats, including MP3, M4A, and FLAC. Provider accounts, available tracks, and service uptime determine what can be downloaded. Android needs an up-to-date System WebView.
 
 ### 8Spine credits
 
-Full credit for the original 8Spine module system and the Module Library goes to the **8Spine developers and contributors**, including [morgk2](https://github.com/morgk2). The original **Cerberus** and **Qobuz (Squid.wtf)** modules were authored by **Jawsh (Jawsh777)**. Music-attempt's adapters were built using the published module sources. [8Spine Module Library](https://8spine-modules.pages.dev/) · [8Spine releases](https://github.com/morgk2/8spine-releases) · [Jawsh777’s original modules](https://github.com/Jawsh777/8spine-modules)
+Full credit for the original 8Spine module system and the Module Library goes to the **8Spine developers and contributors**, including **morgk2**. **Jawsh (Jawsh777)** authored the published **Cerberus**, **Qobuz (Squid.wtf)**, and **Torrentio Music** modules. Music-attempt runs those original module files. [8Spine Module Library](https://8spine-modules.pages.dev/) · [8Spine releases](https://github.com/morgk2/8spine-releases) · [Jawsh777’s original modules](https://github.com/Jawsh777/8spine-modules)
 
 ## Validation
 
-Both preview builds passed package checks. The IPA was checked for its standalone arm64 executable and linked libraries, and the APK passed signature verification. Host tests recognized the published Cerberus and Qobuz module files and exercised search and direct-download responses with fixtures. Live provider downloads and on-device playback still need testing. On a compatible iOS or Android device, check:
+Host tests ran the published Cerberus, Qobuz, and Torrentio Music module files with simulated provider responses. The tests covered search, audio URL resolution, and TorBox cloud browsing and file selection. Live provider downloads and on-device playback still need testing. On a compatible iOS or Android device, check:
 
 - On iOS, switch between System, Studio, and Hi-Fi from the Layout menu. Reopen Downloads and verify the chosen layout persists.
 - Import MP3 and M4A files from Files. Try duplicate filenames and an invalid audio file, then verify playback and library state.

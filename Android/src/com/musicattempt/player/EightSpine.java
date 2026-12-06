@@ -6,18 +6,20 @@ import org.json.JSONObject;
 
 import java.io.IOException;
 import java.net.URI;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Base64;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 final class EightSpine {
     static final String CERBERUS = "cerberus";
     static final String QOBUZ = "qobuz";
-    private static final String QOBUZ_API = "https://qobuz.squid.wtf/api";
-    private static final String[] TIDAL_API = {"https://tidal.squid.wtf", "https://triton.squid.wtf"};
+    static final String TORBOX = "torbox";
+    static final String SCRIPT = "8spine-script";
+    static final String[] DIRECTORY = {CERBERUS, QOBUZ, TORBOX};
 
     static String sourceLink(String provider) {
         return "https://raw.githubusercontent.com/Jawsh777/8spine-modules/99dda6b2a57e6c076705802b2d595f97b05dbe0f/dist/" + provider + ".8spine";
@@ -31,10 +33,59 @@ final class EightSpine {
                 "/dist/module-source.json".equals(link.getPath()));
     }
 
+    static List<MusicLibrary.Module> directoryEntries(URI link) {
+        String[] paths = {"/module-source.json", "/dist/module-source.json"};
+        if (link.getPath().endsWith("module-source.json")) paths = new String[]{link.toString()};
+        for (String path : paths) {
+            URI index = link.resolve(path);
+            try {
+                List<MusicLibrary.Module> entries = parseDirectory(index, ModuleCatalog.fetchText(index));
+                if (!entries.isEmpty()) return entries;
+            } catch (IOException | JSONException ignored) {
+                // Use the public snapshot if the directory is unavailable.
+            }
+        }
+        List<MusicLibrary.Module> entries = new ArrayList<>();
+        for (String provider : DIRECTORY) {
+            entries.add(new MusicLibrary.Module(name(provider), sourceLink(provider), provider));
+        }
+        return entries;
+    }
+
+    static List<MusicLibrary.Module> parseDirectory(URI index, String content) throws JSONException {
+        JSONObject root = new JSONObject(content);
+        Map<String, MusicLibrary.Module> entries = new LinkedHashMap<>();
+        for (Iterator<String> keys = root.keys(); keys.hasNext();) {
+            String key = keys.next();
+            JSONArray group = root.optJSONArray(key);
+            if (!key.startsWith("category:") || group == null) continue;
+            for (int i = 0; i < group.length(); i++) {
+                JSONObject entry = group.optJSONObject(i);
+                if (entry == null || !"MODULE".equalsIgnoreCase(entry.optString("type", "MODULE"))) continue;
+                String title = entry.optString("name").trim();
+                String path = entry.optString("download", entry.optString("file"));
+                if (title.isEmpty() || title.length() > 80 || path.isEmpty()) continue;
+                try {
+                    URI source = ModuleCatalog.https(index.resolve(path).toString());
+                    if (!source.getPath().toLowerCase(Locale.ROOT).endsWith(".8spine")) continue;
+                    String id = entry.optString("id");
+                    String provider = CERBERUS.equals(id) || QOBUZ.equals(id) ? id
+                            : ("music-torrent-search".equals(id) ? TORBOX : SCRIPT);
+                    entries.put(source.toString(), new MusicLibrary.Module(title, source.toString(), provider));
+                } catch (IllegalArgumentException | IOException ignored) {
+                    // Invalid entries do not block the rest of the index.
+                }
+            }
+        }
+        return new ArrayList<>(entries.values());
+    }
+
     static String providerFromSource(String text) {
-        if (text.startsWith("export const CERBERUS_MODULE_CODE = `") && declaresId(text, CERBERUS)) return CERBERUS;
-        if (text.startsWith("export const QOBUZ_MODULE_CODE = `") && declaresId(text, QOBUZ)) return QOBUZ;
-        return "";
+        if (!text.matches("(?s)^export\\s+const\\s+[\\w$]+\\s*=\\s*`.+`\\s*;?\\s*$")) return "";
+        if (declaresId(text, CERBERUS)) return CERBERUS;
+        if (declaresId(text, QOBUZ)) return QOBUZ;
+        if (declaresId(text, "music-torrent-search")) return TORBOX;
+        return SCRIPT;
     }
 
     private static boolean declaresId(String text, String id) {
@@ -44,77 +95,13 @@ final class EightSpine {
     static String name(String provider) {
         if (CERBERUS.equals(provider)) return "Cerberus";
         if (QOBUZ.equals(provider)) return "Qobuz (Squid.wtf)";
-        throw new IllegalArgumentException("Unknown 8Spine provider");
+        if (TORBOX.equals(provider)) return "Torrentio Music (TorBox)";
+        return "8Spine module";
     }
 
-    static List<ModuleCatalog.Song> search(String provider, String query) throws IOException {
-        String encoded = URLEncoder.encode(query, "UTF-8");
-        return readSearch(provider, QOBUZ.equals(provider)
-                ? request(QOBUZ_API + "/get-music?q=" + encoded + "&offset=0")
-                : tidal("/search/?s=" + encoded + "&limit=25"));
-    }
-
-    static List<ModuleCatalog.Song> readSearch(String provider, JSONObject response) throws IOException {
-        List<ModuleCatalog.Song> songs = new ArrayList<>();
-        try {
-            JSONObject data = response.getJSONObject("data");
-            JSONArray items = QOBUZ.equals(provider) ? data.getJSONObject("tracks").getJSONArray("items") : data.getJSONArray("items");
-            for (int i = 0; i < Math.min(50, items.length()); i++) {
-                JSONObject item = items.optJSONObject(i);
-                if (item == null) continue;
-                String id = item.optString("id", "");
-                String title = item.optString("title", "").trim();
-                if (!id.matches("[0-9]{1,20}") || title.isEmpty()) continue;
-                JSONObject artist = item.optJSONObject(QOBUZ.equals(provider) ? "performer" : "artist");
-                JSONArray artists = item.optJSONArray("artists");
-                if (artist == null && artists != null) artist = artists.optJSONObject(0);
-                songs.add(new ModuleCatalog.Song(title, artist == null ? "" : artist.optString("name"), "", null, provider, id));
-            }
-        } catch (JSONException e) {
-            throw new IOException("The provider returned an unexpected search response.", e);
-        }
-        return songs;
-    }
-
-    static ModuleCatalog.Song resolve(ModuleCatalog.Song song) throws IOException {
-        JSONObject data = QOBUZ.equals(song.provider) ? request(QOBUZ_API + "/download-music?track_id=" + song.remoteId + "&quality=5")
-                : tidal("/track/?id=" + song.remoteId + "&quality=HIGH");
-        return readStream(song, data);
-    }
-
-    static ModuleCatalog.Song readStream(ModuleCatalog.Song song, JSONObject response) throws IOException {
-        try {
-            JSONObject data = response.getJSONObject("data");
-            if (QOBUZ.equals(song.provider)) {
-                if (!response.optBoolean("success")) throw new IOException("The provider did not supply a download.");
-                return new ModuleCatalog.Song(song.title, song.artist, "mp3", ModuleCatalog.https(data.getString("url")));
-            }
-            byte[] bytes = Base64.getDecoder().decode(data.getString("manifest"));
-            JSONObject manifest = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
-            if (!"NONE".equalsIgnoreCase(manifest.optString("encryptionType", "NONE")) ||
-                    !"audio/mp4".equalsIgnoreCase(manifest.optString("mimeType"))) {
-                throw new IOException("The provider did not supply an unprotected M4A file.");
-            }
-            return new ModuleCatalog.Song(song.title, song.artist, "m4a", ModuleCatalog.https(manifest.getJSONArray("urls").getString(0)));
-        } catch (JSONException | IllegalArgumentException e) {
-            throw new IOException("The provider did not supply a direct audio file.", e);
-        }
-    }
-
-    private static JSONObject tidal(String path) throws IOException {
-        IOException failure = null;
-        for (String endpoint : TIDAL_API) {
-            try { return request(endpoint + path); }
-            catch (IOException e) { failure = e; }
-        }
-        throw new IOException("Cerberus is unavailable.", failure);
-    }
-
-    private static JSONObject request(String link) throws IOException {
-        try {
-            return new JSONObject(ModuleCatalog.fetchText(ModuleCatalog.https(link)));
-        } catch (JSONException e) {
-            throw new IOException("The provider returned invalid data.", e);
-        }
+    static String moduleName(String source, String provider) {
+        if (!SCRIPT.equals(provider)) return name(provider);
+        java.util.regex.Matcher title = Pattern.compile("(?m)^\\s*name\\s*:\\s*['\"]([^'\"\\r\\n]{1,80})['\"]").matcher(source);
+        return title.find() ? title.group(1).trim() : name(provider);
     }
 }

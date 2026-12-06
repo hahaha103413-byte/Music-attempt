@@ -1,4 +1,5 @@
 #import "YTMOnlineMusicModules.h"
+#import "YTMSpineRuntime.h"
 #import <CommonCrypto/CommonDigest.h>
 #if defined(MUSIC_ATTEMPT_STANDALONE)
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -95,19 +96,28 @@ static NSString *YTMModuleText(id value, NSUInteger limit) {
 static NSString *YTMEightSpineName(NSString *provider) {
     if ([provider isEqualToString:@"cerberus"]) return @"Cerberus";
     if ([provider isEqualToString:@"qobuz"]) return @"Qobuz (Squid.wtf)";
+    if ([provider isEqualToString:@"torbox"]) return @"Torrentio Music (TorBox)";
+    if ([provider isEqualToString:@"8spine-script"]) return @"8Spine module";
     return nil;
 }
 
-static NSString *YTMEightSpineProvider(NSData *data) {
-    if (!data) return nil;
+static NSString *YTMEightSpineSource(NSData *data) {
+    if (!data.length || data.length > YTMManifestByteLimit) return nil;
     NSString *text = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
                       stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if ([text hasPrefix:@"\uFEFF"]) text = [[text substringFromIndex:1] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if ([text hasPrefix:@"export const CERBERUS_MODULE_CODE = `"] &&
-        ([text containsString:@"id: 'cerberus'"] || [text containsString:@"id: \"cerberus\""])) return @"cerberus";
-    if ([text hasPrefix:@"export const QOBUZ_MODULE_CODE = `"] &&
-        ([text containsString:@"id: 'qobuz'"] || [text containsString:@"id: \"qobuz\""])) return @"qobuz";
-    return nil;
+    NSString *pattern = @"(?s)^export\\s+const\\s+[\\w$]+\\s*=\\s*`.+`\\s*;?\\s*$";
+    return text && [text rangeOfString:pattern options:NSRegularExpressionSearch].location != NSNotFound ? text : nil;
+}
+
+static NSString *YTMEightSpineProvider(NSString *source) {
+    if (!source) return nil;
+    NSDictionary *known = @{@"cerberus": @"cerberus", @"qobuz": @"qobuz", @"music-torrent-search": @"torbox"};
+    for (NSString *identifier in known) {
+        NSString *pattern = [NSString stringWithFormat:@"\\bid\\s*:\\s*['\"]%@['\"]", identifier];
+        if ([source rangeOfString:pattern options:NSRegularExpressionSearch].location != NSNotFound) return known[identifier];
+    }
+    return @"8spine-script";
 }
 
 static BOOL YTMIsEightSpineDirectory(NSURL *url) {
@@ -115,78 +125,68 @@ static BOOL YTMIsEightSpineDirectory(NSURL *url) {
         [@[@"", @"/", @"/module-source.json", @"/dist/module-source.json"] containsObject:url.path ?: @""];
 }
 
-static NSDictionary *YTMDictionary(id value) {
-    return [value isKindOfClass:NSDictionary.class] ? value : nil;
+static NSString *YTMEightSpineSnapshotLink(NSString *provider) {
+    return [NSString stringWithFormat:@"https://raw.githubusercontent.com/Jawsh777/8spine-modules/99dda6b2a57e6c076705802b2d595f97b05dbe0f/dist/%@.8spine", provider];
 }
 
-static NSURL *YTMEightSpineRequestURL(NSString *provider, NSString *value, BOOL search) {
-    BOOL qobuz = [provider isEqualToString:@"qobuz"];
-    NSString *base = qobuz ? @"https://qobuz.squid.wtf/api" : @"https://tidal.squid.wtf";
-    NSString *path = qobuz ? (search ? @"/get-music" : @"/download-music") : (search ? @"/search/" : @"/track/");
-    NSURLComponents *components = [NSURLComponents componentsWithString:[base stringByAppendingString:path]];
-    NSString *key = qobuz ? (search ? @"q" : @"track_id") : (search ? @"s" : @"id");
-    NSString *secondKey = search ? (qobuz ? @"offset" : @"limit") : @"quality";
-    NSString *secondValue = search ? (qobuz ? @"0" : @"25") : (qobuz ? @"5" : @"HIGH");
-    components.queryItems = @[[NSURLQueryItem queryItemWithName:key value:value],
-                              [NSURLQueryItem queryItemWithName:secondKey value:secondValue]];
-    components.percentEncodedQuery = [components.percentEncodedQuery stringByReplacingOccurrencesOfString:@"+" withString:@"%2B"];
-    return components.URL;
-}
-
-static NSArray<NSDictionary *> *YTMEightSpineSearchResults(NSString *provider, NSDictionary *response) {
-    NSDictionary *data = YTMDictionary(response[@"data"]);
-    BOOL qobuz = [provider isEqualToString:@"qobuz"];
-    NSDictionary *tracks = qobuz ? YTMDictionary(data[@"tracks"]) : data;
-    NSArray *items = tracks[@"items"];
-    if (![items isKindOfClass:NSArray.class]) return nil;
-
-    NSMutableArray *result = [NSMutableArray array];
-    for (id entry in items) {
-        if (result.count == 50) break;
-        NSDictionary *item = YTMDictionary(entry);
-        id rawID = item[@"id"];
-        NSString *trackID = [rawID isKindOfClass:NSNumber.class] ? [rawID stringValue] : YTMModuleText(rawID, 20);
-        NSString *title = YTMModuleText(item[@"title"], 200);
-        if (!trackID.length || trackID.length > 20 ||
-            [trackID rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet]].location != NSNotFound ||
-            !title.length) continue;
-        NSDictionary *artist = YTMDictionary(item[qobuz ? @"performer" : @"artist"]);
-        if (!artist && [item[@"artists"] isKindOfClass:NSArray.class]) {
-            artist = YTMDictionary([item[@"artists"] firstObject]);
+static NSArray<NSDictionary *> *YTMParseEightSpineDirectory(NSData *data, NSURL *index) {
+    if (!data) return @[];
+    id root = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![root isKindOfClass:NSDictionary.class]) return @[];
+    NSMutableDictionary<NSString *, NSDictionary *> *entries = [NSMutableDictionary dictionary];
+    for (NSString *key in root) {
+        id group = root[key];
+        if (![key hasPrefix:@"category:"] || ![group isKindOfClass:NSArray.class]) continue;
+        for (id entry in group) {
+            if (![entry isKindOfClass:NSDictionary.class]) continue;
+            NSString *type = YTMModuleText(entry[@"type"], 20);
+            if (entry[@"type"] && ![type.uppercaseString isEqualToString:@"MODULE"]) continue;
+            NSString *name = YTMModuleText(entry[@"name"], 80);
+            NSString *path = YTMModuleText(entry[@"download"] ?: entry[@"file"], 4096);
+            if (!name.length || !path.length) continue;
+            NSURL *url = YTMModuleHTTPSURL([NSURL URLWithString:path relativeToURL:index].absoluteString);
+            if (![url.pathExtension.lowercaseString isEqualToString:@"8spine"]) continue;
+            NSString *identifier = YTMModuleText(entry[@"id"], 100);
+            NSString *provider = @"8spine-script";
+            if ([@[@"cerberus", @"qobuz"] containsObject:identifier ?: @""]) provider = identifier;
+            if ([identifier isEqualToString:@"music-torrent-search"]) provider = @"torbox";
+            entries[url.absoluteString] = @{@"link": url.absoluteString, @"name": name, @"provider": provider};
         }
-        [result addObject:@{ @"id": trackID, @"title": title, @"artist": YTMModuleText(artist[@"name"], 200) ?: @"" }];
     }
-    return result;
+    return [entries.allValues sortedArrayUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"name" ascending:YES selector:@selector(localizedCaseInsensitiveCompare:)]]];
 }
 
-static NSDictionary *YTMEightSpineResolve(NSString *provider, NSDictionary *track, NSDictionary *response) {
-    NSDictionary *data = YTMDictionary(response[@"data"]);
-    NSURL *url = nil;
-    NSString *format = nil;
-    if ([provider isEqualToString:@"qobuz"]) {
-        if (![response[@"success"] isEqual:@YES]) return nil;
-        url = YTMModuleHTTPSURL(data[@"url"]);
-        format = @"mp3";
-    } else {
-        NSString *encoded = YTMModuleText(data[@"manifest"], 131072);
-        if (!encoded.length) return nil;
-        NSData *decoded = [[NSData alloc] initWithBase64EncodedString:encoded options:0];
-        if (!decoded) return nil;
-        NSDictionary *manifest = YTMDictionary([NSJSONSerialization JSONObjectWithData:decoded options:0 error:nil]);
-        NSString *encryption = YTMModuleText(manifest[@"encryptionType"], 16) ?: @"NONE";
-        if ([encryption caseInsensitiveCompare:@"NONE"] != NSOrderedSame ||
-            ![YTMModuleText(manifest[@"mimeType"], 30).lowercaseString isEqualToString:@"audio/mp4"]) return nil;
-        NSArray *urls = [manifest[@"urls"] isKindOfClass:NSArray.class] ? manifest[@"urls"] : nil;
-        url = YTMModuleHTTPSURL(urls.firstObject);
-        format = @"m4a";
+static void YTMFetchEightSpineDirectory(NSArray<NSURL *> *indexes, void (^completion)(NSArray<NSDictionary *> *entries)) {
+    NSURL *index = indexes.firstObject;
+    if (!index) {
+        NSMutableArray *snapshot = [NSMutableArray array];
+        for (NSString *provider in @[@"cerberus", @"qobuz", @"torbox"]) {
+            [snapshot addObject:@{@"link": YTMEightSpineSnapshotLink(provider), @"name": YTMEightSpineName(provider), @"provider": provider}];
+        }
+        completion(snapshot);
+        return;
     }
-    if (!url) return nil;
-    return @{ @"title": track[@"title"], @"artist": track[@"artist"], @"url": url, @"format": format };
+    YTMStartModuleDownload(index, YTMManifestByteLimit, ^(NSURL *file, NSString *error) {
+        NSArray *entries = YTMParseEightSpineDirectory(file ? [NSData dataWithContentsOfURL:file] : nil, index);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (entries.count) completion(entries);
+            else YTMFetchEightSpineDirectory([indexes subarrayWithRange:NSMakeRange(1, indexes.count - 1)], completion);
+        });
+    });
 }
 
 static NSDictionary *YTMParseModule(NSData *data) {
-    NSString *provider = YTMEightSpineProvider(data);
-    if (provider) return @{ @"name": YTMEightSpineName(provider), @"provider": provider, @"tracks": @[] };
+    NSString *source = YTMEightSpineSource(data);
+    NSString *provider = YTMEightSpineProvider(source);
+    if (provider) {
+        NSString *name = YTMEightSpineName(provider);
+        if ([provider isEqualToString:@"8spine-script"]) {
+            NSRegularExpression *regex = [NSRegularExpression regularExpressionWithPattern:@"(?m)^\\s*name\\s*:\\s*['\"]([^'\"\\r\\n]{1,80})['\"]" options:0 error:nil];
+            NSTextCheckingResult *result = [regex firstMatchInString:source options:0 range:NSMakeRange(0, source.length)];
+            if (result.numberOfRanges > 1) name = [source substringWithRange:[result rangeAtIndex:1]];
+        }
+        return @{ @"name": name, @"provider": provider, @"tracks": @[] };
+    }
     id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     if (![json isKindOfClass:NSDictionary.class] || ![json[@"version"] isEqual:@1]) return nil;
     NSString *name = YTMModuleText(json[@"name"], 80);
@@ -213,18 +213,10 @@ static NSURLSessionDownloadTask *YTMFetchModule(NSURL *url, YTMModuleCatalogResu
         NSDictionary *catalog = file ? YTMParseModule([NSData dataWithContentsOfURL:file]) : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             NSString *invalid = [url.pathExtension.lowercaseString isEqualToString:@"8spine"]
-                ? @"Only the Cerberus and Qobuz 8Spine adapters are currently available."
+                ? @"This file is not a recognized 8Spine template-export module."
                 : @"The module link must return a valid version 1 music catalog.";
             result(catalog, catalog ? nil : (error ?: invalid));
         });
-    });
-}
-
-static NSURLSessionDownloadTask *YTMFetchEightSpineJSON(NSURL *url, YTMModuleCatalogResult result) {
-    return YTMStartModuleDownload(url, YTMManifestByteLimit, ^(NSURL *file, NSString *error) {
-        NSData *bytes = file ? [NSData dataWithContentsOfURL:file] : nil;
-        NSDictionary *json = bytes ? YTMDictionary([NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil]) : nil;
-        dispatch_async(dispatch_get_main_queue(), ^{ result(json, error ?: (json ? nil : @"Invalid response from the provider.")); });
     });
 }
 
@@ -267,7 +259,7 @@ static void YTMInstallModuleFile(NSURL *file, YTMModuleFileResult completion) {
         if (scoped) [file stopAccessingSecurityScopedResource];
         NSDictionary *catalog = data.length > 0 && data.length <= YTMManifestByteLimit ? YTMParseModule(data) : nil;
         if (!catalog) {
-            NSString *error = readError.localizedDescription ?: @"Choose a valid JSON, Cerberus, or Qobuz module file up to 512 KiB.";
+            NSString *error = readError.localizedDescription ?: @"Choose a valid JSON or 8Spine module file up to 512 KiB.";
             dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, error); });
             return;
         }
@@ -329,26 +321,30 @@ UIViewController *YTMModuleFilePicker(void (^completion)(NSString *name, NSStrin
 void YTMInstallOnlineMusicModule(NSString *link, void (^completion)(NSString *name, NSString *error)) {
     NSURL *url = YTMModuleHTTPSURL([link stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]);
     if (!url) {
-        completion(nil, @"Enter an HTTPS link to a music module JSON file.");
+        completion(nil, @"Enter an HTTPS link to a music module or the 8Spine directory.");
         return;
     }
     if (YTMIsEightSpineDirectory(url)) {
-        NSMutableArray *records = [YTMOnlineModuleRecords() mutableCopy];
-        [records filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *record, NSDictionary *bindings) {
-            NSString *provider = record[@"provider"];
-            NSString *link = [NSString stringWithFormat:@"https://raw.githubusercontent.com/Jawsh777/8spine-modules/99dda6b2a57e6c076705802b2d595f97b05dbe0f/dist/%@.8spine", provider];
-            return ![record[@"link"] isEqualToString:link];
-        }]];
-        if (records.count > 28) {
-            completion(nil, @"Remove two modules before adding the 8Spine directory.");
-            return;
-        }
-        for (NSString *provider in @[@"cerberus", @"qobuz"]) {
-            NSString *link = [NSString stringWithFormat:@"https://raw.githubusercontent.com/Jawsh777/8spine-modules/99dda6b2a57e6c076705802b2d595f97b05dbe0f/dist/%@.8spine", provider];
-            [records addObject:@{ @"name": YTMEightSpineName(provider), @"link": link, @"provider": provider }];
-        }
-        [NSUserDefaults.standardUserDefaults setObject:records forKey:YTMOnlineModulesKey];
-        completion(@"Cerberus and Qobuz", nil);
+        NSArray<NSURL *> *indexes = [url.path hasSuffix:@"/module-source.json"] ? @[url] : @[
+            [NSURL URLWithString:@"/module-source.json" relativeToURL:url].absoluteURL,
+            [NSURL URLWithString:@"/dist/module-source.json" relativeToURL:url].absoluteURL
+        ];
+        YTMFetchEightSpineDirectory(indexes, ^(NSArray<NSDictionary *> *entries) {
+            NSMutableArray *records = [YTMOnlineModuleRecords() mutableCopy];
+            for (NSDictionary *entry in entries) {
+                NSString *snapshot = YTMEightSpineSnapshotLink(entry[@"provider"]);
+                [records filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *record, NSDictionary *bindings) {
+                    return ![record[@"link"] isEqualToString:entry[@"link"]] && ![record[@"link"] isEqualToString:snapshot];
+                }]];
+                [records addObject:entry];
+            }
+            if (records.count > 30) {
+                completion(nil, @"Remove modules before adding the 8Spine directory.");
+                return;
+            }
+            [NSUserDefaults.standardUserDefaults setObject:records forKey:YTMOnlineModulesKey];
+            completion([NSString stringWithFormat:@"%lu 8Spine modules", (unsigned long)entries.count], nil);
+        });
         return;
     }
     YTMFetchModule(url, ^(NSDictionary *catalog, NSString *error) {
@@ -379,6 +375,23 @@ void YTMRemoveStagedOnlineTracks(NSArray<NSURL *> *files) {
     }
 }
 
+static NSString *YTMResolvedAudioFormat(NSURL *file, NSString *hint) {
+    NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:file error:nil];
+    NSData *data = [handle readDataUpToLength:12 error:nil];
+    [handle closeFile];
+    const unsigned char *bytes = data.bytes;
+    if (data.length >= 4) {
+        if (!memcmp(bytes, "ID3", 3)) return @"mp3";
+        if (!memcmp(bytes, "fLaC", 4)) return @"flac";
+        if (data.length >= 12 && !memcmp(bytes, "RIFF", 4) && !memcmp(bytes + 8, "WAVE", 4)) return @"wav";
+        if (data.length >= 8 && !memcmp(bytes + 4, "ftyp", 4)) return @"m4a";
+        if (bytes[0] == 255 && (bytes[1] & 224) == 224) return (bytes[1] & 246) == 240 ? @"aac" : @"mp3";
+    }
+    NSString *format = hint.lowercaseString;
+    if ([@[@"mp3", @"m4a", @"flac", @"wav", @"aac"] containsObject:format]) return format;
+    return nil;
+}
+
 static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString **error) {
     NSString *title = track[@"title"];
     NSString *artist = track[@"artist"];
@@ -399,7 +412,13 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
         return nil;
     }
 
-    NSURL *destination = [directory URLByAppendingPathComponent:[name stringByAppendingPathExtension:track[@"format"]]];
+    NSString *format = YTMResolvedAudioFormat(location, track[@"format"]);
+    if (!format) {
+        [manager removeItemAtURL:directory error:nil];
+        *error = @"The module did not provide a supported direct audio file.";
+        return nil;
+    }
+    NSURL *destination = [directory URLByAppendingPathComponent:[name stringByAppendingPathExtension:format]];
     if (![manager moveItemAtURL:location toURL:destination error:&fileError]) {
         [manager removeItemAtURL:directory error:nil];
         *error = fileError.localizedDescription;
@@ -416,6 +435,10 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
 @property (nonatomic, copy) NSArray<NSDictionary *> *tracks;
 @property (nonatomic, copy) NSArray<NSDictionary *> *visibleTracks;
 @property (nonatomic, strong) NSURLSessionDownloadTask *request;
+@property (nonatomic, strong) YTMSpineRuntime *runtime;
+@property (nonatomic, copy) NSString *moduleSource;
+@property (nonatomic, copy) NSDictionary *moduleInfo;
+@property (nonatomic, strong) NSMutableDictionary *moduleSettings;
 @end
 
 @implementation YTMOnlineCatalogController
@@ -435,12 +458,14 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
     self.navigationItem.hidesSearchBarWhenScrolling = NO;
     self.definesPresentationContext = YES;
     self.navigationController.modalInPresentation = YES;
-    if (self.provider.length) [self setStatus:@"Search for a track or artist."];
+    self.moduleSettings = [NSMutableDictionary dictionary];
+    if (self.provider.length) [self loadSpineSource];
     else [self loadCatalog];
 }
 
 - (void)dealloc {
     [self.request cancel];
+    [self.runtime cancel];
 }
 
 - (void)setStatus:(NSString *)status {
@@ -494,23 +519,76 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
     [self.tableView reloadData];
 }
 
+- (void)runSpineAction:(NSString *)action argument:(id)argument completion:(void (^)(id, NSString *))result {
+    if (self.request || self.runtime || !self.moduleSource.length) return;
+    YTMSpineRuntime *runtime = [[YTMSpineRuntime alloc] init];
+    self.runtime = runtime;
+    __weak typeof(self) weakSelf = self;
+    [runtime runInView:self.view source:self.moduleSource action:action argument:argument
+              settings:[self.moduleSettings copy] completion:^(id value, NSString *error) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self || !self.runtime) return;
+        self.runtime = nil;
+        result(value, error);
+    }];
+}
+
+- (void)inspectSpineSource:(NSString *)source error:(NSString *)error {
+    if (!source.length) {
+        [self setStatus:error ?: @"Couldn't read this 8Spine module."];
+        return;
+    }
+    self.moduleSource = source;
+    [self setStatus:@"Opening module…"];
+    __weak typeof(self) weakSelf = self;
+    [self runSpineAction:@"inspect" argument:nil completion:^(NSDictionary *info, NSString *error) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        self.moduleInfo = info;
+        if ([info[@"name"] length]) self.title = info[@"name"];
+        [self setStatus:error ?: @"Search for a track or artist."];
+    }];
+}
+
+- (void)loadSpineSource {
+    if (self.link.isFileURL) {
+        [self inspectSpineSource:YTMEightSpineSource([NSData dataWithContentsOfURL:self.link]) error:nil];
+        return;
+    }
+    [self setStatus:@"Loading module…"];
+    __weak typeof(self) weakSelf = self;
+    self.request = YTMStartModuleDownload(self.link, YTMManifestByteLimit, ^(NSURL *file, NSString *error) {
+        NSString *source = file ? YTMEightSpineSource([NSData dataWithContentsOfURL:file]) : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self || !self.request) return;
+            self.request = nil;
+            [self inspectSpineSource:source error:error];
+        });
+    });
+}
+
+- (void)loadSpineResults:(NSString *)action argument:(NSString *)argument {
+    if (!self.moduleInfo || self.request || self.runtime) return;
+    self.visibleTracks = @[];
+    [self.tableView reloadData];
+    [self setStatus:@"Loading module results…"];
+    __weak typeof(self) weakSelf = self;
+    [self runSpineAction:action argument:argument completion:^(NSArray *tracks, NSString *error) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        self.visibleTracks = [tracks isKindOfClass:NSArray.class] ? tracks : @[];
+        [self setStatus:self.visibleTracks.count ? nil : (error ?: @"No results found.")];
+        [self.tableView reloadData];
+    }];
+}
+
 - (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
-    if (!self.provider.length || self.request) return;
+    if (!self.provider.length) return;
     NSString *query = YTMModuleText(searchBar.text, 200);
     if (!query.length) return;
     [searchBar resignFirstResponder];
-    self.visibleTracks = @[];
-    [self.tableView reloadData];
-    [self setStatus:@"Searching…"];
-    __weak typeof(self) weakSelf = self;
-    self.request = YTMFetchEightSpineJSON(YTMEightSpineRequestURL(self.provider, query, YES), ^(NSDictionary *json, NSString *error) {
-        __strong typeof(weakSelf) self = weakSelf;
-        if (!self || !self.request) return;
-        self.request = nil;
-        self.visibleTracks = json ? YTMEightSpineSearchResults(self.provider, json) : nil;
-        [self setStatus:self.visibleTracks.count ? nil : (error ?: (self.visibleTracks ? @"No tracks found." : @"Invalid search results."))];
-        [self.tableView reloadData];
-    });
+    [self loadSpineResults:@"search" argument:query];
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -523,32 +601,41 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
     NSDictionary *track = self.visibleTracks[indexPath.row];
     cell.textLabel.text = track[@"title"];
     cell.detailTextLabel.text = [track[@"artist"] length] ? track[@"artist"] : [track[@"format"] uppercaseString];
-    cell.imageView.image = [UIImage systemImageNamed:@"arrow.down.circle"];
-    cell.accessibilityHint = @"Imports this track into Downloads";
+    BOOL album = [track[@"kind"] isEqual:@"album"];
+    cell.imageView.image = [UIImage systemImageNamed:album ? @"folder" : @"arrow.down.circle"];
+    cell.accessibilityHint = album ? @"Opens the files in this release" : @"Imports this track into Downloads";
     return cell;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (self.request || indexPath.row >= self.visibleTracks.count) return;
+    if (self.request || self.runtime || indexPath.row >= self.visibleTracks.count) return;
 
     NSDictionary *track = self.visibleTracks[indexPath.row];
     if (!self.provider.length) {
         [self downloadTrack:track];
         return;
     }
+    if ([track[@"kind"] isEqual:@"album"]) {
+        [self loadSpineResults:@"files" argument:track[@"id"]];
+        return;
+    }
 
     self.navigationItem.prompt = @"Resolving track…";
     self.navigationItem.rightBarButtonItem.enabled = NO;
     __weak typeof(self) weakSelf = self;
-    self.request = YTMFetchEightSpineJSON(YTMEightSpineRequestURL(self.provider, track[@"id"], NO), ^(NSDictionary *json, NSString *error) {
+    [self runSpineAction:@"resolve" argument:track completion:^(NSDictionary *result, NSString *error) {
         __strong typeof(weakSelf) self = weakSelf;
-        if (!self || !self.request) return;
-        self.request = nil;
-        NSDictionary *resolved = json ? YTMEightSpineResolve(self.provider, track, json) : nil;
-        if (resolved) [self downloadTrack:resolved];
-        else [self showDownloadError:error ?: @"The provider did not return a direct, unprotected audio file."];
-    });
+        if (!self) return;
+        NSURL *url = [result isKindOfClass:NSDictionary.class] ? YTMModuleHTTPSURL(result[@"url"]) : nil;
+        if (!url) {
+            [self showDownloadError:error ?: @"The module did not supply a direct HTTPS audio file."];
+            return;
+        }
+        NSString *format = url.pathExtension.lowercaseString;
+        if (![@[@"mp3", @"m4a", @"wav", @"flac", @"aac"] containsObject:format]) format = @"";
+        [self downloadTrack:@{@"url": url, @"title": track[@"title"], @"artist": track[@"artist"], @"format": format}];
+    }];
 }
 
 - (void)downloadTrack:(NSDictionary *)track {
@@ -602,12 +689,24 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
     NSURLSessionDownloadTask *task = self.request;
     self.request = nil;
     [task cancel];
+    [self.runtime cancel];
+    self.runtime = nil;
     [self finishSelection:@[]];
 }
 
 - (void)showModuleOptions:(UIBarButtonItem *)sender {
-    if (self.request) return;
+    if (self.request || self.runtime) return;
     UIAlertController *menu = [UIAlertController alertControllerWithTitle:self.title message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    if ([self.moduleInfo[@"settings"] count]) {
+        [menu addAction:[UIAlertAction actionWithTitle:@"Module settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [self showSpineSettings];
+        }]];
+    }
+    if ([self.moduleInfo[@"cloud"] boolValue]) {
+        [menu addAction:[UIAlertAction actionWithTitle:@"Cloud library" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [self loadSpineResults:@"cloud" argument:nil];
+        }]];
+    }
     [menu addAction:[UIAlertAction actionWithTitle:@"Save Module File" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         [self exportModuleFile];
     }]];
@@ -617,6 +716,50 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
     [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     menu.popoverPresentationController.barButtonItem = sender;
     [self presentViewController:menu animated:YES completion:nil];
+}
+
+- (void)showSpineSettings {
+    UIAlertController *menu = [UIAlertController alertControllerWithTitle:@"Module settings"
+                                                                  message:@"Values apply while this module is open. Its code receives any provider credentials you enter."
+                                                           preferredStyle:UIAlertControllerStyleAlert];
+    for (NSDictionary *setting in self.moduleInfo[@"settings"]) {
+        NSString *key = setting[@"key"];
+        NSString *type = setting[@"type"];
+        if (![@[@"selector", @"debrid", @"password", @"text"] containsObject:type]) continue;
+        [menu addAction:[UIAlertAction actionWithTitle:setting[@"label"] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [self editSpineSetting:setting key:key];
+        }]];
+    }
+    [menu addAction:[UIAlertAction actionWithTitle:@"Done" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:menu animated:YES completion:nil];
+}
+
+- (void)editSpineSetting:(NSDictionary *)setting key:(NSString *)key {
+    UIAlertController *editor = [UIAlertController alertControllerWithTitle:setting[@"label"] message:setting[@"description"]
+                                                               preferredStyle:UIAlertControllerStyleAlert];
+    if ([setting[@"type"] isEqual:@"selector"]) {
+        for (NSDictionary *option in setting[@"options"]) {
+            [editor addAction:[UIAlertAction actionWithTitle:option[@"label"] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                self.moduleSettings[key] = option[@"value"];
+            }]];
+        }
+    } else {
+        NSString *name = [NSString stringWithFormat:@"%@ %@", key, setting[@"label"]].lowercaseString;
+        BOOL secure = [@[@"password", @"debrid"] containsObject:setting[@"type"]] ||
+                      [name containsString:@"key"] || [name containsString:@"token"];
+        [editor addTextFieldWithConfigurationHandler:^(UITextField *field) {
+            field.text = self.moduleSettings[key] ?: setting[@"defaultValue"];
+            field.secureTextEntry = secure;
+            field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+            field.autocorrectionType = UITextAutocorrectionTypeNo;
+        }];
+        __weak UIAlertController *weakEditor = editor;
+        [editor addAction:[UIAlertAction actionWithTitle:@"Apply" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            self.moduleSettings[key] = weakEditor.textFields.firstObject.text ?: @"";
+        }]];
+    }
+    [editor addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:editor animated:YES completion:nil];
 }
 
 - (void)exportModuleFile {

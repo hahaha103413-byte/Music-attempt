@@ -70,7 +70,39 @@ final class ModuleCatalog {
     static String formatForName(String value) {
         int dot = value.lastIndexOf('.');
         String format = dot < 0 ? "" : value.substring(dot + 1).toLowerCase(Locale.ROOT);
-        return ("mp3".equals(format) || "m4a".equals(format)) ? format : "";
+        return FORMATS.contains(format) ? format : "";
+    }
+
+    private static final List<String> FORMATS = java.util.Arrays.asList("mp3", "m4a", "aac", "flac", "wav", "ogg");
+
+    static String audioFormat(String file, String hint) {
+        String format = formatForName(file);
+        if (!format.isEmpty()) return format;
+        String normalized = hint.toLowerCase(Locale.ROOT);
+        if (FORMATS.contains(normalized)) return normalized;
+        switch (normalized) {
+            case "audio/mpeg": return "mp3";
+            case "audio/mp4": case "audio/x-m4a": return "m4a";
+            case "audio/aac": return "aac";
+            case "audio/flac": case "audio/x-flac": return "flac";
+            case "audio/wav": case "audio/x-wav": return "wav";
+            case "audio/ogg": return "ogg";
+            default: return "";
+        }
+    }
+
+    static String sniffAudio(byte[] header, int count) {
+        if (count < 4) return "";
+        String marker = new String(header, 0, Math.min(12, count), StandardCharsets.ISO_8859_1);
+        if (marker.startsWith("ID3")) return "mp3";
+        if (marker.startsWith("fLaC")) return "flac";
+        if (marker.startsWith("OggS")) return "ogg";
+        if (marker.startsWith("RIFF") && marker.endsWith("WAVE")) return "wav";
+        if (count >= 8 && marker.substring(4, 8).equals("ftyp")) return "m4a";
+        if ((header[0] & 255) == 255 && (header[1] & 224) == 224) {
+            return (header[1] & 246) == 240 ? "aac" : "mp3";
+        }
+        return "";
     }
 
     static ModuleCatalog parse(String text) throws IOException {
@@ -126,9 +158,9 @@ final class ModuleCatalog {
         String text = new String(bytes, StandardCharsets.UTF_8).trim();
         if (text.startsWith("\uFEFF")) text = text.substring(1).trim();
         String provider = EightSpine.providerFromSource(text);
-        if (!provider.isEmpty()) return eightSpine(provider);
+        if (!provider.isEmpty()) return new ModuleCatalog(EightSpine.moduleName(text, provider), Collections.emptyList(), provider);
         if (fileName.toLowerCase(Locale.ROOT).endsWith(".8spine") || text.startsWith("export ")) {
-            throw new IOException("This 8Spine module has no compatible adapter. Cerberus and Qobuz are supported.");
+            throw new IOException("This file is not a recognized 8Spine template-export module.");
         }
         return parse(text);
     }

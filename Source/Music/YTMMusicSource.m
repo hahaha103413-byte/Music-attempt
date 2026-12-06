@@ -62,7 +62,7 @@ NSArray<id<YTMMusicSource>> *YTMBuiltInMusicSources(void) {
 
 static BOOL YTMLibraryNameExists(NSFileManager *manager, NSURL *directory, NSString *baseName) {
     // Artwork is keyed by base name, so both audio extensions share the same namespace.
-    for (NSString *extension in @[@"mp3", @"m4a", @"png"]) {
+    for (NSString *extension in @[@"mp3", @"m4a", @"flac", @"wav", @"aac", @"png"]) {
         NSURL *candidate = [directory URLByAppendingPathComponent:[baseName stringByAppendingPathExtension:extension]];
         if ([manager fileExistsAtPath:candidate.path]) return YES;
     }
@@ -71,7 +71,7 @@ static BOOL YTMLibraryNameExists(NSFileManager *manager, NSURL *directory, NSStr
 
 static NSString *YTMImportMusicFile(NSURL *source, NSURL *directory, NSFileManager *manager) {
     NSString *extension = source.pathExtension.lowercaseString;
-    if (!source.isFileURL || ![@[@"mp3", @"m4a"] containsObject:extension]) return @"Choose an MP3 or M4A file.";
+    if (!source.isFileURL || ![@[@"mp3", @"m4a", @"flac", @"wav", @"aac"] containsObject:extension]) return @"The file is not a supported audio format.";
 
     BOOL scoped = [source startAccessingSecurityScopedResource];
     NSNumber *regularFile = nil;

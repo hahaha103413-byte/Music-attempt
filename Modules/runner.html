@@ -1,0 +1,173 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; frame-src 'self' about:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<body>
+<script>
+"use strict";
+
+// The module lives in an opaque-origin iframe. The parent owns the native message channel.
+function moduleFrame() {
+  "use strict";
+  const pending = new Map();
+  let sequence = 0;
+  const emit = message => parent.postMessage(message, "*");
+  const text = (value, length = 200) =>
+    ["string", "number"].includes(typeof value) ? String(value).slice(0, length) : "";
+
+  async function remoteFetch(input, init = {}) {
+    const original = new Request(input, init);
+    const headers = {};
+    original.headers.forEach((value, key) => { headers[key] = value; });
+    const body = original.body === null ? null : await original.text();
+    const id = ++sequence;
+    if (original.signal.aborted) throw new Error("Request cancelled.");
+    return new Promise((resolve, reject) => {
+      const cancel = () => { pending.delete(id); reject(new Error("Request cancelled.")); };
+      original.signal.addEventListener("abort", cancel, { once: true });
+      pending.set(id, payload => {
+        original.signal.removeEventListener("abort", cancel);
+        if (payload.error) reject(new Error(payload.error));
+        else resolve(new Response([204, 205, 304].includes(payload.status) ? null : payload.body,
+                                  { status: payload.status, headers: payload.headers || {} }));
+      });
+      emit({ kind: "fetch", id, url: original.url, method: original.method, headers, body });
+    });
+  }
+
+  // The older WebViews supported by the Android app may still need Promise.any.
+  if (!Promise.any) Promise.any = promises => new Promise((resolve, reject) => {
+    const items = Array.from(promises);
+    if (!items.length) reject(new Error("No promises to race."));
+    let remaining = items.length;
+    items.forEach(item => Promise.resolve(item).then(resolve, error => {
+      if (--remaining === 0) reject(error);
+    }));
+  });
+
+  function load(source) {
+    const wrapper = source.replace(/^\uFEFF/, "").trim().match(/^export\s+const\s+[\w$]+\s*=\s*`([\s\S]*)`\s*;?\s*$/);
+    if (!wrapper) throw new Error("Expected an 8Spine template-export module.");
+    const body = wrapper[1].replace(/\\([\\`$])/g, "$1");
+    const silent = Object.freeze({ log() {}, error() {}, warn() {}, info() {}, debug() {} });
+    const module = new Function("fetch", "console", body)(remoteFetch, silent);
+    if (!module || typeof module.searchTracks !== "function" || typeof module.getTrackStreamUrl !== "function") {
+      throw new Error("This module does not provide 8Spine search and playback.");
+    }
+    return module;
+  }
+
+  function descriptions(module) {
+    return Object.entries(module.settings || {}).slice(0, 30).flatMap(([key, setting]) => {
+      if (!/^[\w-]{1,80}$/.test(key) || !setting || typeof setting !== "object") return [];
+      const type = text(setting.type, 20);
+      return [{
+        key, type, label: text(setting.label) || key, provider: text(setting.provider, 40),
+        description: text(setting.description, 300), defaultValue: text(setting.defaultValue, 4096),
+        options: Array.isArray(setting.options) ? setting.options.slice(0, 25).map(option => ({
+          value: text(option && option.value, 200), label: text(option && option.label)
+        })) : []
+      }];
+    });
+  }
+
+  function summarize(entry, kind = "track", parentId = "") {
+    if (!entry || typeof entry !== "object") return null;
+    const id = text(entry.id ?? entry.trackId ?? entry.fileId, 2048);
+    const title = text(entry.title || entry.name || entry.short_name);
+    if (!id || !title) return null;
+    return {
+      id, kind, parentId, title,
+      artist: text(typeof entry.artist === "object" && entry.artist ? entry.artist.name : entry.artist),
+      format: text(entry.format || entry.audioQuality, 40)
+    };
+  }
+
+  function results(value, key, kind, parentId) {
+    const list = Array.isArray(value) ? value : value && value[key];
+    if (!Array.isArray(list)) throw new Error("The module returned an unexpected result.");
+    return list.slice(0, 150).map(entry => summarize(entry, kind, parentId)).filter(Boolean);
+  }
+
+  async function run({ source, action, argument, values }) {
+    const module = load(source);
+    const options = descriptions(module);
+    const preferences = Object.create(null);
+    const context = { settings: preferences };
+    for (const option of options) {
+      const selected = Object.prototype.hasOwnProperty.call(values || {}, option.key) ? values[option.key] : option.defaultValue;
+      const value = text(selected, 4096);
+      preferences[option.key] = { value };
+      if (option.type === "debrid" && option.provider && value) {
+        context.debridProvider = option.provider;
+        context.debridApiKey = value;
+      }
+    }
+    switch (action) {
+      case "inspect":
+        return {
+          name: text(module.name), author: text(module.author), settings: options,
+          cloud: ["getCloudAlbums", "getTorrentFiles", "getStreamUrl"].every(name => typeof module[name] === "function")
+        };
+      case "search":
+        return results(await module.searchTracks(text(argument, 200), 50, context), "tracks", "track", "");
+      case "cloud":
+        return results(await module.getCloudAlbums(context), "albums", "album", "");
+      case "files": {
+        const id = text(argument, 2048);
+        return results(await module.getTorrentFiles(id, context), "files", "file", id);
+      }
+      case "resolve": {
+        const entry = argument || {};
+        const result = entry.kind === "file"
+          ? await module.getStreamUrl(text(entry.parentId, 2048), text(entry.id, 2048), context)
+          : await module.getTrackStreamUrl(text(entry.id, 2048), undefined, context);
+        const url = typeof result === "string" ? result : result && (result.streamUrl || result.url || result.downloadUrl);
+        if (typeof url !== "string" || !url.length) throw new Error("The module did not return a direct audio link.");
+        return { url, format: text(result && (result.format || result.mimeType), 40) || text(entry.format, 40) };
+      }
+      default:
+        throw new Error("Unknown module operation.");
+    }
+  }
+
+  addEventListener("message", async event => {
+    if (event.source !== parent || !event.data) return;
+    const message = event.data;
+    if (message.kind === "response") {
+      const callback = pending.get(message.id);
+      pending.delete(message.id);
+      if (callback) callback(message);
+    } else if (message.kind === "start") {
+      try {
+        emit({ kind: "done", value: await run(message.args) });
+      } catch (error) {
+        // Provider errors can contain a connection key. Never put one in the UI.
+        let messageText = text(error && error.message, 1000) || "Module operation failed.";
+        for (const secret of Object.values(message.args.values || {})) {
+          if (typeof secret === "string" && secret.length > 3) {
+            messageText = messageText.split(secret).join("[redacted]");
+            messageText = messageText.split(encodeURIComponent(secret)).join("[redacted]");
+          }
+        }
+        emit({ kind: "done", error: messageText });
+      }
+    }
+  });
+  emit({ kind: "ready" });
+}
+
+const frame = document.createElement("iframe");
+frame.setAttribute("sandbox", "allow-scripts");
+frame.srcdoc = "<script>(" + moduleFrame.toString() + ")();</" + "script>";
+window.musicAttemptStart = args => frame.contentWindow.postMessage({ kind: "start", args }, "*");
+window.musicAttemptResponse = response => frame.contentWindow.postMessage(response, "*");
+addEventListener("message", event => {
+  if (event.source !== frame.contentWindow || !event.data) return;
+  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.moduleRunner) {
+    window.webkit.messageHandlers.moduleRunner.postMessage(event.data);
+  } else if (window.ModuleRunner) {
+    window.ModuleRunner.post(JSON.stringify(event.data));
+  }
+});
+document.body.append(frame);
+</script>

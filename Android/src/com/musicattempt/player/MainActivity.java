@@ -25,6 +25,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.widget.Button;
+import android.widget.ArrayAdapter;
+import android.widget.Spinner;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -32,12 +34,19 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -303,14 +312,15 @@ public final class MainActivity extends Activity {
         EditText field = new EditText(this);
         field.setSingleLine(true);
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        field.setHint("https://example.com/module.json");
+        field.setHint("https://example.com/module.8spine");
         new AlertDialog.Builder(this).setTitle("Add Module Link").setView(field)
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Install", (dialog, item) -> runWork("Checking module…", () -> {
                     URI link = ModuleCatalog.https(field.getText().toString());
                     if (EightSpine.isDirectory(link)) {
-                        library.installEightSpineDirectory();
-                        return "Cerberus and Qobuz";
+                        List<MusicLibrary.Module> directory = EightSpine.directoryEntries(link);
+                        library.installEightSpineDirectory(directory);
+                        return directory.size() + " 8Spine modules";
                     }
                     ModuleCatalog catalog = ModuleCatalog.fetch(link);
                     library.installModule(link, catalog);
@@ -381,6 +391,10 @@ public final class MainActivity extends Activity {
     }
 
     private void openModule(MusicLibrary.Module module) {
+        if (!module.provider.isEmpty()) {
+            openSpineModule(module);
+            return;
+        }
         runWork("Loading " + module.name + "…", () -> library.openModule(module), catalog -> {
             if (!"Modules".equals(screen)) return;
             openedModule = module.link;
@@ -392,16 +406,6 @@ public final class MainActivity extends Activity {
             addSpaced(body, search);
             LinearLayout results = column();
             body.addView(results);
-            if (!catalog.provider.isEmpty()) {
-                body.addView(button("Search online", () -> {
-                    String query = search.getText().toString().trim();
-                    if (query.isEmpty()) { toast("Enter a title or artist."); return; }
-                    runWork("Searching " + catalog.name + "…", () -> EightSpine.search(catalog.provider, query), songs -> {
-                        if (module.link.equals(openedModule)) renderSongs(songs, "", results, CATALOG_PAGE_SIZE);
-                    });
-                }, true), body.indexOfChild(results));
-                return;
-            }
             renderSongs(catalog.songs, "", results, CATALOG_PAGE_SIZE);
             search.addTextChangedListener(new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
@@ -411,6 +415,143 @@ public final class MainActivity extends Activity {
                 @Override public void afterTextChanged(Editable value) {}
             });
         });
+    }
+
+    private void openSpineModule(MusicLibrary.Module module) {
+        runWork("Opening " + module.name + "…", () -> {
+            String source = new String(library.moduleBytes(module), StandardCharsets.UTF_8);
+            JSONObject info = (JSONObject) SpineRuntime.run(this, source, "inspect", null, new JSONObject());
+            return new SpineCatalog(source, info);
+        }, catalog -> {
+            if (!"Modules".equals(screen)) return;
+            openedModule = module.link;
+            String title = catalog.info.optString("name", module.name);
+            resetBody(title, "Search the module or set up its provider account.");
+            addSpaced(body, button("‹ Modules", () -> navigate("Modules"), false));
+            EditText search = new EditText(this);
+            search.setSingleLine(true);
+            search.setHint("Search title or artist");
+            addSpaced(body, search);
+
+            LinearLayout actions = row();
+            LinearLayout results = column();
+            actions.addView(button("Search online", () -> {
+                String query = search.getText().toString().trim();
+                if (query.isEmpty()) { toast("Enter a title or artist."); return; }
+                loadSpineResults(module, catalog, "search", query, results);
+            }, true), weighted());
+            JSONArray settings = catalog.info.optJSONArray("settings");
+            if (settings != null && settings.length() > 0) {
+                actions.addView(button("Settings", () -> editSpineSettings(settings, catalog.values), false), weighted());
+            }
+            if (catalog.info.optBoolean("cloud")) {
+                actions.addView(button("Cloud library", () -> loadSpineResults(module, catalog, "cloud", null, results), false), weighted());
+            }
+            addSpaced(body, actions);
+            body.addView(results);
+        });
+    }
+
+    private static final class SpineCatalog {
+        final String source;
+        final JSONObject info;
+        final JSONObject values = new JSONObject();
+        SpineCatalog(String source, JSONObject info) { this.source = source; this.info = info; }
+    }
+
+    private void editSpineSettings(JSONArray settings, JSONObject values) {
+        if (busy) { toast("Wait for the module to finish its current operation."); return; }
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout form = column();
+        form.setPadding(dp(20), 0, dp(20), 0);
+        scroll.addView(form);
+        Map<String, EditText> fields = new LinkedHashMap<>();
+        Map<String, Spinner> selectors = new LinkedHashMap<>();
+        Map<String, List<String>> choices = new LinkedHashMap<>();
+        for (int i = 0; i < settings.length(); i++) {
+            JSONObject option = settings.optJSONObject(i);
+            if (option == null) continue;
+            String key = option.optString("key");
+            String type = option.optString("type");
+            String label = option.optString("label", key);
+            String current = values.optString(key, option.optString("defaultValue"));
+            form.addView(text(label, 16, TEXT, true));
+            String description = option.optString("description");
+            if (!description.isEmpty()) form.addView(text(description, 13, MUTED, false));
+            JSONArray items = option.optJSONArray("options");
+
+            if ("selector".equals(type) && items != null && items.length() > 0) {
+                List<String> labels = new ArrayList<>();
+                List<String> keys = new ArrayList<>();
+                for (int j = 0; j < items.length(); j++) {
+                    JSONObject item = items.optJSONObject(j);
+                    if (item == null) continue;
+                    keys.add(item.optString("value"));
+                    labels.add(item.optString("label", item.optString("value")));
+                }
+                if (keys.isEmpty()) continue;
+                Spinner spinner = new Spinner(this);
+                spinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, labels));
+                spinner.setSelection(Math.max(0, keys.indexOf(current)));
+                spinner.setContentDescription(label);
+                selectors.put(key, spinner);
+                choices.put(key, keys);
+                form.addView(spinner);
+            } else if ("text".equals(type) || "password".equals(type) || "debrid".equals(type)) {
+                EditText field = new EditText(this);
+                field.setSingleLine(true);
+                field.setContentDescription(label);
+                field.setText(current);
+                String lower = (key + " " + label).toLowerCase(Locale.ROOT);
+                if ("password".equals(type) || "debrid".equals(type) || lower.contains("key") || lower.contains("token")) {
+                    field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                }
+                fields.put(key, field);
+                form.addView(field);
+            }
+        }
+        new AlertDialog.Builder(this).setTitle("Module settings").setView(scroll)
+                .setMessage("Values apply to this open module. Account keys are shared with its code for provider requests.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Apply", (dialog, option) -> {
+                    try {
+                        for (Map.Entry<String, EditText> entry : fields.entrySet())
+                            values.put(entry.getKey(), entry.getValue().getText().toString().trim());
+                        for (Map.Entry<String, Spinner> entry : selectors.entrySet())
+                            values.put(entry.getKey(), choices.get(entry.getKey()).get(entry.getValue().getSelectedItemPosition()));
+                    } catch (JSONException e) { showError("Couldn't apply module settings."); }
+                }).show();
+    }
+
+    private void loadSpineResults(MusicLibrary.Module module, SpineCatalog catalog, String action,
+                                  String argument, LinearLayout results) {
+        runWork("Loading module results…",
+                () -> (JSONArray) SpineRuntime.run(this, catalog.source, action, argument, catalog.values),
+                list -> {
+                    if (!module.link.equals(openedModule)) return;
+                    results.removeAllViews();
+                    if (list.length() == 0) addSpaced(results, text("No results.", 15, MUTED, false));
+                    for (int i = 0; i < list.length(); i++) {
+                        JSONObject item = list.optJSONObject(i);
+                        if (item == null) continue;
+                        String title = item.optString("title");
+                        String artist = item.optString("artist");
+                        String kind = item.optString("kind");
+                        String label = artist.isEmpty() ? title : title + " · " + artist;
+                        addSpaced(results, button(label, () -> {
+                            if ("album".equals(kind)) {
+                                loadSpineResults(module, catalog, "files", item.optString("id"), results);
+                            } else {
+                                runWork("Resolving " + title + "…", () -> {
+                                    JSONObject resolved = (JSONObject) SpineRuntime.run(this, catalog.source, "resolve", item, catalog.values);
+                                    URI url = ModuleCatalog.https(resolved.optString("url"));
+                                    String format = ModuleCatalog.audioFormat(url.getPath(), resolved.optString("format"));
+                                    return library.importSong(new ModuleCatalog.Song(title, artist, format, url));
+                                }, track -> toast(track.title + " added to Library."));
+                            }
+                        }, false));
+                    }
+                });
     }
 
     private void renderSongs(List<ModuleCatalog.Song> songs, String query, LinearLayout results, int limit) {

@@ -20,7 +20,7 @@ mkdir -p "$work/classes" "$work/dex"
 
 "$tools/aapt2" compile --dir "$project/res" -o "$work/resources.zip"
 "$tools/aapt2" link -I "$platform" --manifest "$project/AndroidManifest.xml" \
-    -o "$work/resources.apk" "$work/resources.zip"
+    -A "$project/../Modules" -o "$work/resources.apk" "$work/resources.zip"
 
 find "$project/src" -type f -name '*.java' | sort > "$work/sources"
 "$javac" --release 8 -classpath "$platform" -d "$work/classes" @"$work/sources"

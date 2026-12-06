@@ -16,7 +16,7 @@ $(TWEAK_NAME)_FILES = $(filter-out Source/Sideloading.x, $(wildcard Source/*.x))
 $(TWEAK_NAME)_FILES += $(shell find Source -name '*.m' -o -name '*.xm')
 ADDITIONAL_CFLAGS = -Wno-error -Wno-incomplete-umbrella -Wno-module-import-in-implementation -w
 $(TWEAK_NAME)_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-incomplete-umbrella -Wno-error -w -DTWEAK_VERSION=$(PACKAGE_VERSION)
-$(TWEAK_NAME)_FRAMEWORKS = UIKit Foundation AVFoundation AudioToolbox VideoToolbox MediaPlayer
+$(TWEAK_NAME)_FRAMEWORKS = UIKit Foundation AVFoundation AudioToolbox VideoToolbox MediaPlayer WebKit
 $(TWEAK_NAME)_OBJ_FILES = $(shell find Source/Utils/lib -name '*.a')
 $(TWEAK_NAME)_LIBRARIES = bz2 c++ iconv z
 ifeq ($(SIDELOADING),1)
@@ -24,3 +24,7 @@ $(TWEAK_NAME)_FILES += Source/Sideloading.x
 endif
 
 include $(THEOS_MAKE_PATH)/tweak.mk
+
+after-stage::
+	mkdir -p "$(THEOS_STAGING_DIR)/Library/Application Support/YTMusicUltimate.bundle"
+	install -m 0644 Modules/runner.html "$(THEOS_STAGING_DIR)/Library/Application Support/YTMusicUltimate.bundle/runner.html"

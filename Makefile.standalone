@@ -9,10 +9,11 @@ MusicAttempt_FILES = Standalone/main.m \
     Source/Prefs/YTMDownloads.m Source/Prefs/YTMSettingsAppearance.m \
     Source/Player/YTMOfflineMiniPlayerView.m Source/Player/YTMOfflinePlayerManager.m \
     Source/Player/YTMOfflinePlayerViewController.m Source/Utils/YTMDownloadMetadata.m \
-    Source/Music/YTMMusicSource.m Source/Music/YTMOnlineMusicModules.m
+    Source/Music/YTMMusicSource.m Source/Music/YTMOnlineMusicModules.m Source/Music/YTMSpineRuntime.m
 MusicAttempt_CFLAGS = -fobjc-arc -DMUSIC_ATTEMPT_STANDALONE=1
-MusicAttempt_FRAMEWORKS = UIKit Foundation AVFoundation MediaPlayer CoreMedia UniformTypeIdentifiers
+MusicAttempt_FRAMEWORKS = UIKit Foundation AVFoundation MediaPlayer CoreMedia UniformTypeIdentifiers WebKit
 MusicAttempt_RESOURCE_DIRS = Standalone/Resources
+MusicAttempt_RESOURCE_FILES = Modules/runner.html
 
 include $(THEOS_MAKE_PATH)/application.mk
 

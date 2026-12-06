@@ -195,14 +195,13 @@ final class MusicLibrary {
         }
     }
 
-    synchronized void installEightSpineDirectory() throws IOException {
+    synchronized void installEightSpineDirectory(List<Module> directory) throws IOException {
         List<Module> entries = modules();
-        String cerberus = EightSpine.sourceLink(EightSpine.CERBERUS);
-        String qobuz = EightSpine.sourceLink(EightSpine.QOBUZ);
-        entries.removeIf(item -> item.link.equals(cerberus) || item.link.equals(qobuz));
-        if (entries.size() > 28) throw new IOException("Remove two modules before adding the 8Spine directory.");
-        entries.add(new Module(EightSpine.name(EightSpine.CERBERUS), cerberus, EightSpine.CERBERUS));
-        entries.add(new Module(EightSpine.name(EightSpine.QOBUZ), qobuz, EightSpine.QOBUZ));
+        for (Module module : directory) {
+            entries.removeIf(item -> item.link.equals(module.link) || item.link.equals(EightSpine.sourceLink(module.provider)));
+            entries.add(module);
+        }
+        if (entries.size() > 30) throw new IOException("Remove a module before adding the 8Spine directory.");
         saveModules(entries);
     }
 
@@ -224,9 +223,8 @@ final class MusicLibrary {
     private interface AudioWriter { void write(FileOutputStream output) throws IOException; }
 
     Track importSong(ModuleCatalog.Song song) throws IOException {
-        ModuleCatalog.Song resolved = song.provider.isEmpty() ? song : EightSpine.resolve(song);
-        return importAudio(resolved.format, resolved.title, resolved.artist,
-                output -> ModuleCatalog.download(resolved.url, output, ModuleCatalog.TRACK_LIMIT));
+        return importAudio(song.format, song.title, song.artist,
+                output -> ModuleCatalog.download(song.url, output, ModuleCatalog.TRACK_LIMIT));
     }
 
     Track importFile(Uri uri) throws IOException {
@@ -256,9 +254,7 @@ final class MusicLibrary {
         if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
             throw new IOException("Couldn't create the music library.");
         }
-        File staged = File.createTempFile("import-", "." + format, directory);
-        String id = UUID.randomUUID() + "." + format;
-        File destination = file(id);
+        File staged = File.createTempFile("import-", ".part", directory);
         try {
             try (FileOutputStream output = new FileOutputStream(staged)) { writer.write(output); }
             MediaMetadataRetriever metadata = new MediaMetadataRetriever();
@@ -280,6 +276,16 @@ final class MusicLibrary {
             } finally {
                 metadata.release();
             }
+            byte[] header = new byte[12];
+            try (InputStream input = new FileInputStream(staged)) {
+                String detected = ModuleCatalog.sniffAudio(header, input.read(header));
+                if (!detected.isEmpty()) format = detected;
+            }
+            if (format.isEmpty()) {
+                throw new IOException("The module did not provide a supported direct audio file.");
+            }
+            String id = UUID.randomUUID() + "." + format;
+            File destination = file(id);
             Track track = new Track(id, title, artist);
             synchronized (this) {
                 JSONArray value = array("tracks");
