@@ -21,6 +21,7 @@
 @property (nonatomic) BOOL sortPlaylistByTitle;
 @property (nonatomic, copy) NSArray<NSString *> *homePlaylists;
 @property (nonatomic, copy) NSArray<NSString *> *homeRecentFiles;
+@property (nonatomic, strong) NSCache<NSString *, UIImage *> *trackThumbnails;
 @end
 
 @implementation YTMDownloads
@@ -31,6 +32,8 @@
     self.musicLayout = YTMCurrentSettingsLayout();
     BOOL customLayout = self.musicLayout != YTMSettingsLayoutSystem;
     self.selectedAudioFiles = [NSMutableSet set];
+    self.trackThumbnails = [[NSCache alloc] init];
+    self.trackThumbnails.countLimit = 150;
 
     self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:customLayout ? UITableViewStyleGrouped : UITableViewStyleInsetGrouped];
     self.tableView.translatesAutoresizingMaskIntoConstraints = NO;
@@ -138,6 +141,11 @@
     if (self.miniPlayerView) {
         [self.miniPlayerView updateState];
     }
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    [self.trackThumbnails removeAllObjects];
 }
 
 - (void)viewDidLayoutSubviews {
@@ -314,16 +322,19 @@
 }
 
 - (void)refreshAudioFiles {
+    [self.trackThumbnails removeAllObjects];
     NSArray<NSString *> *filtered = [self downloadedAudioFiles];
     if (!filtered) return;
 
     if (self.selectedPlaylistFilter) {
         NSArray *playlistTracks = [YTMDownloadMetadata tracksForPlaylist:self.selectedPlaylistFilter];
         NSMutableArray *matched = [NSMutableArray array];
+        NSMutableSet *matchedFiles = [NSMutableSet set];
         for (NSString *track in playlistTracks) {
             for (NSString *file in filtered) {
                 if ([file localizedCaseInsensitiveCompare:track] == NSOrderedSame || [file.lastPathComponent localizedCaseInsensitiveCompare:track.lastPathComponent] == NSOrderedSame) {
-                    if (![matched containsObject:file]) {
+                    if (![matchedFiles containsObject:file]) {
+                        [matchedFiles addObject:file];
                         [matched addObject:file];
                     }
                     break;
@@ -331,8 +342,10 @@
             }
         }
         if (self.sortPlaylistByTitle) {
+            NSMutableDictionary<NSString *, NSString *> *titles = [NSMutableDictionary dictionaryWithCapacity:matched.count];
+            for (NSString *file in matched) titles[file] = [self displayTitleForFile:file];
             [matched sortUsingComparator:^NSComparisonResult(NSString *first, NSString *second) {
-                return [[self displayTitleForFile:first] localizedStandardCompare:[self displayTitleForFile:second]];
+                return [titles[first] localizedStandardCompare:titles[second]];
             }];
         }
         self.audioFiles = matched;
@@ -460,6 +473,73 @@
     NSString *name = file.stringByDeletingPathExtension;
     NSRange separator = [name rangeOfString:@" - "];
     return separator.location == NSNotFound ? name : [name substringFromIndex:NSMaxRange(separator)];
+}
+
+- (void)showEqualizer {
+    YTMOfflinePlayerManager *player = YTMOfflinePlayerManager.sharedManager;
+    UIAlertController *menu = [UIAlertController alertControllerWithTitle:@"Equalizer"
+        message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [YTMOfflinePlayerManager.equalizerPresetNames enumerateObjectsUsingBlock:^(NSString *name, NSUInteger index, BOOL *stop) {
+        NSString *label = index == player.equalizerPreset ? [@"✓ " stringByAppendingString:name] : name;
+        [menu addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            player.equalizerPreset = index;
+        }]];
+    }];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:menu animated:YES completion:nil];
+}
+
+- (void)showRecommendations {
+    YTMOfflinePlayerManager *player = YTMOfflinePlayerManager.sharedManager;
+    NSArray<NSString *> *files = [self downloadedAudioFiles] ?: @[];
+    NSSet<NSString *> *available = [NSSet setWithArray:files];
+    NSDictionary *metadata = [YTMDownloadMetadata allMetadata];
+    NSMutableDictionary<NSString *, NSString *> *artists = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSString *> *titles = [NSMutableDictionary dictionary];
+    for (NSString *file in files) {
+        NSString *base = file.stringByDeletingPathExtension;
+        NSRange separator = [base rangeOfString:@" - "];
+        NSDictionary *entry = [metadata[file] isKindOfClass:NSDictionary.class] ? metadata[file] : nil;
+        NSString *artist = [entry[@"author"] isKindOfClass:NSString.class] ? entry[@"author"] :
+            (separator.location == NSNotFound ? @"" : [base substringToIndex:separator.location]);
+        artists[file] = [artist stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+        titles[file] = [entry[@"title"] isKindOfClass:NSString.class] ? entry[@"title"] :
+            (separator.location == NSNotFound ? base : [base substringFromIndex:NSMaxRange(separator)]);
+    }
+    NSMutableArray<NSString *> *recent = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSNumber *> *weights = [NSMutableDictionary dictionary];
+    NSArray<NSString *> *history = player.recentlyPlayedFiles;
+    [history enumerateObjectsUsingBlock:^(NSString *file, NSUInteger index, BOOL *stop) {
+        if (![available containsObject:file]) return;
+        [recent addObject:file];
+        NSString *artist = artists[file];
+        if (artist.length) weights[artist] = @([weights[artist] integerValue] + history.count - index);
+    }];
+    NSMutableArray<NSString *> *queue = [NSMutableArray array];
+    if (recent.count) {
+        NSSet *recentFiles = [NSSet setWithArray:recent];
+        for (NSString *file in files) if (![recentFiles containsObject:file]) [queue addObject:file];
+        [queue sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+            NSInteger first = [weights[artists[a]] integerValue];
+            NSInteger second = [weights[artists[b]] integerValue];
+            if (first != second) return first > second ? NSOrderedAscending : NSOrderedDescending;
+            return [titles[a] localizedStandardCompare:titles[b]];
+        }];
+        [queue addObjectsFromArray:recent.reverseObjectEnumerator.allObjects];
+    }
+    NSArray<NSString *> *recommendations = [queue subarrayWithRange:NSMakeRange(0, MIN(queue.count, 8))];
+    NSString *message = recommendations.count ? @"From your library, based on what you play." : @"Play a downloaded track to get recommendations.";
+    UIAlertController *menu = [UIAlertController alertControllerWithTitle:@"For You" message:message preferredStyle:UIAlertControllerStyleAlert];
+    [recommendations enumerateObjectsUsingBlock:^(NSString *file, NSUInteger index, BOOL *stop) {
+        NSString *artist = artists[file];
+        NSString *label = artist.length ? [NSString stringWithFormat:@"%@ · %@", titles[file], artist] : titles[file];
+        [menu addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            player.isShuffleEnabled = NO;
+            [player playPlaylist:recommendations startIndex:index];
+        }]];
+    }];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:menu animated:YES completion:nil];
 }
 
 - (UILabel *)libraryLabel:(NSString *)text size:(CGFloat)size weight:(UIFontWeight)weight style:(UIFontTextStyle)style {
@@ -702,6 +782,8 @@
     }
 
     [content addArrangedSubview:[self libraryButton:@"Add music" symbol:@"folder.badge.plus" action:@selector(showMusicSources:)]];
+    [content addArrangedSubview:[self libraryButton:@"For You" symbol:@"music.note.list" action:@selector(showRecommendations)]];
+    [content addArrangedSubview:[self libraryButton:@"Equalizer" symbol:@"slider.horizontal.3" action:@selector(showEqualizer)]];
     UILabel *heading = [self libraryLabel:@"Recently played" size:23 weight:UIFontWeightBold style:UIFontTextStyleTitle2];
     heading.accessibilityTraits |= UIAccessibilityTraitHeader;
     [content setCustomSpacing:24 afterView:content.arrangedSubviews.lastObject];
@@ -935,8 +1017,9 @@
                 cell.detailTextLabel.text = @"Offline Track";
             }
 
-            UIImage *artwork = [[YTMOfflinePlayerManager sharedManager] artworkForAudioName:fileName];
-            if (customLayout && artwork.size.width > 0 && artwork.size.height > 0) {
+            UIImage *thumbnail = [self.trackThumbnails objectForKey:fileName];
+            UIImage *artwork = thumbnail ?: [[YTMOfflinePlayerManager sharedManager] artworkForAudioName:fileName];
+            if (!thumbnail && customLayout && artwork.size.width > 0 && artwork.size.height > 0) {
                 UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(50, 50)];
                 artwork = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
                     [YTMLayoutSurfaceColor(self.musicLayout) setFill];
@@ -947,6 +1030,7 @@
                     UIImage *image = artwork.isSymbolImage ? [artwork imageWithTintColor:accent] : artwork;
                     [image drawInRect:CGRectMake((50 - size.width) / 2, (50 - size.height) / 2, size.width, size.height)];
                 }];
+                if (artwork) [self.trackThumbnails setObject:artwork forKey:fileName];
             }
             cell.imageView.image = artwork;
             cell.imageView.contentMode = UIViewContentModeScaleAspectFill;

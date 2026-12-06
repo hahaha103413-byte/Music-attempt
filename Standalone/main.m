@@ -15,6 +15,14 @@
                                                                              style:UIBarButtonItemStylePlain
                                                                             target:self
                                                                             action:@selector(chooseLayout:)];
+    __weak typeof(self) weakSelf = self;
+    UIMenu *listening = [UIMenu menuWithTitle:@"" children:@[
+        [UIAction actionWithTitle:@"For You" image:[UIImage systemImageNamed:@"music.note.list"] identifier:nil
+                           handler:^(UIAction *action) { [weakSelf showRecommendations]; }],
+        [UIAction actionWithTitle:@"Equalizer" image:[UIImage systemImageNamed:@"slider.horizontal.3"] identifier:nil
+                           handler:^(UIAction *action) { [weakSelf showEqualizer]; }]
+    ]];
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Listening" menu:listening];
 }
 
 - (void)chooseLayout:(UIBarButtonItem *)sender {

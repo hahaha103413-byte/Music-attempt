@@ -1,5 +1,7 @@
 #import "YTMOnlineMusicModules.h"
 #import "YTMSpineRuntime.h"
+#import "../Player/YTMOfflinePlayerManager.h"
+#import "../Utils/YTMDownloadMetadata.h"
 #import <CommonCrypto/CommonDigest.h>
 #if defined(MUSIC_ATTEMPT_STANDALONE)
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -17,7 +19,7 @@ static NSURL *YTMModuleHTTPSURL(id value) {
     return parts.URL;
 }
 
-typedef void (^YTMModuleDownloadResult)(NSURL *file, NSString *error);
+typedef void (^YTMModuleDownloadResult)(NSURL *file, NSURL *resolvedURL, NSString *error);
 
 @interface YTMModuleDownload : NSObject <NSURLSessionDownloadDelegate>
 @property (nonatomic) int64_t byteLimit;
@@ -26,10 +28,10 @@ typedef void (^YTMModuleDownloadResult)(NSURL *file, NSString *error);
 
 @implementation YTMModuleDownload
 
-- (void)finishWithFile:(NSURL *)file error:(NSString *)error {
+- (void)finishWithFile:(NSURL *)file resolvedURL:(NSURL *)resolvedURL error:(NSString *)error {
     YTMModuleDownloadResult result = self.result;
     self.result = nil;
-    if (result) result(file, error);
+    if (result) result(file, resolvedURL, error);
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
@@ -43,30 +45,39 @@ typedef void (^YTMModuleDownloadResult)(NSURL *file, NSString *error);
  totalBytesExpectedToWrite:(int64_t)expected {
     if (total > self.byteLimit || expected > self.byteLimit) {
         [task cancel];
-        [self finishWithFile:nil error:@"The download exceeds the size limit."];
+        [self finishWithFile:nil resolvedURL:nil error:@"The download exceeds the size limit."];
     }
 }
 
 - (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)task
  didFinishDownloadingToURL:(NSURL *)location {
     NSHTTPURLResponse *response = (NSHTTPURLResponse *)task.response;
-    if (![response isKindOfClass:NSHTTPURLResponse.class] || response.statusCode != 200 ||
-        !YTMModuleHTTPSURL(response.URL.absoluteString)) {
-        [self finishWithFile:nil error:@"The server did not return a successful HTTPS download."];
+    if (![response isKindOfClass:NSHTTPURLResponse.class] || !YTMModuleHTTPSURL(response.URL.absoluteString)) {
+        [self finishWithFile:nil resolvedURL:nil error:@"The server did not return a successful HTTPS download."];
+        return;
+    }
+    if (response.statusCode != 200) {
+        [self finishWithFile:nil resolvedURL:nil error:[NSString stringWithFormat:@"The download server returned HTTP %ld.", (long)response.statusCode]];
         return;
     }
 
     NSNumber *size = nil;
     [location getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
     if (size.longLongValue <= 0 || size.longLongValue > self.byteLimit) {
-        [self finishWithFile:nil error:@"The download is empty or exceeds the size limit."];
+        [self finishWithFile:nil resolvedURL:nil error:@"The download is empty or exceeds the size limit."];
         return;
     }
-    [self finishWithFile:location error:nil];
+    [self finishWithFile:location resolvedURL:response.URL error:nil];
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
-    [self finishWithFile:nil error:error.localizedDescription ?: @"The download could not be completed."];
+    NSString *message = @"The download could not be completed.";
+    if ([error.domain isEqualToString:NSURLErrorDomain]) {
+        if (error.code == NSURLErrorTimedOut) message = @"The download server took too long to respond.";
+        else if (error.code == NSURLErrorNotConnectedToInternet) message = @"The device is offline.";
+        else if (error.code == NSURLErrorCannotFindHost || error.code == NSURLErrorDNSLookupFailed) message = @"The download server's address could not be found.";
+    }
+    [self finishWithFile:nil resolvedURL:nil error:message];
     [session finishTasksAndInvalidate];
 }
 
@@ -166,8 +177,8 @@ static void YTMFetchEightSpineDirectory(NSArray<NSURL *> *indexes, void (^comple
         completion(snapshot);
         return;
     }
-    YTMStartModuleDownload(index, YTMManifestByteLimit, ^(NSURL *file, NSString *error) {
-        NSArray *entries = YTMParseEightSpineDirectory(file ? [NSData dataWithContentsOfURL:file] : nil, index);
+    YTMStartModuleDownload(index, YTMManifestByteLimit, ^(NSURL *file, NSURL *resolvedURL, NSString *error) {
+        NSArray *entries = YTMParseEightSpineDirectory(file ? [NSData dataWithContentsOfURL:file] : nil, resolvedURL ?: index);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (entries.count) completion(entries);
             else YTMFetchEightSpineDirectory([indexes subarrayWithRange:NSMakeRange(1, indexes.count - 1)], completion);
@@ -209,7 +220,7 @@ static NSDictionary *YTMParseModule(NSData *data) {
 typedef void (^YTMModuleCatalogResult)(NSDictionary *catalog, NSString *error);
 
 static NSURLSessionDownloadTask *YTMFetchModule(NSURL *url, YTMModuleCatalogResult result) {
-    return YTMStartModuleDownload(url, YTMManifestByteLimit, ^(NSURL *file, NSString *error) {
+    return YTMStartModuleDownload(url, YTMManifestByteLimit, ^(NSURL *file, NSURL *resolvedURL, NSString *error) {
         NSDictionary *catalog = file ? YTMParseModule([NSData dataWithContentsOfURL:file]) : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             NSString *invalid = [url.pathExtension.lowercaseString isEqualToString:@"8spine"]
@@ -383,16 +394,20 @@ static NSString *YTMResolvedAudioFormat(NSURL *file, NSString *hint) {
     if (data.length >= 4) {
         if (!memcmp(bytes, "ID3", 3)) return @"mp3";
         if (!memcmp(bytes, "fLaC", 4)) return @"flac";
+        if (!memcmp(bytes, "OggS", 4)) return nil;
         if (data.length >= 12 && !memcmp(bytes, "RIFF", 4) && !memcmp(bytes + 8, "WAVE", 4)) return @"wav";
         if (data.length >= 8 && !memcmp(bytes + 4, "ftyp", 4)) return @"m4a";
         if (bytes[0] == 255 && (bytes[1] & 224) == 224) return (bytes[1] & 246) == 240 ? @"aac" : @"mp3";
     }
-    NSString *format = hint.lowercaseString;
+    NSString *format = [[[hint componentsSeparatedByString:@";"] firstObject] lowercaseString];
+    NSDictionary *mimeFormats = @{@"audio/mpeg": @"mp3", @"audio/mp4": @"m4a", @"audio/x-m4a": @"m4a",
+        @"audio/aac": @"aac", @"audio/flac": @"flac", @"audio/x-flac": @"flac", @"audio/wav": @"wav", @"audio/x-wav": @"wav"};
+    if (format.length && mimeFormats[format]) format = mimeFormats[format];
     if ([@[@"mp3", @"m4a", @"flac", @"wav", @"aac"] containsObject:format]) return format;
     return nil;
 }
 
-static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString **error) {
+static NSString *YTMModuleTrackBaseName(NSDictionary *track) {
     NSString *title = track[@"title"];
     NSString *artist = track[@"artist"];
     NSString *name = artist.length ? [NSString stringWithFormat:@"%@ - %@", artist, title] : title;
@@ -403,6 +418,38 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
         name = [name substringWithRange:[name rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, MIN(name.length, 38))]];
     }
     if (!name.length || [name lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 160) name = @"Online track";
+    return name;
+}
+
+static NSString *YTMDownloadedModuleTrack(NSDictionary *track, NSURL *directory) {
+    NSString *baseName = YTMModuleTrackBaseName(track);
+    NSString *title = track[@"title"];
+    NSString *artist = track[@"artist"] ?: @"";
+    NSDictionary *metadata = [YTMDownloadMetadata allMetadata];
+    NSArray<NSURL *> *files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:directory
+       includingPropertiesForKeys:@[NSURLIsRegularFileKey] options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
+    NSString *match = nil;
+    for (NSURL *file in files) {
+        if (![@[@"mp3", @"m4a", @"wav", @"flac", @"aac"] containsObject:file.pathExtension.lowercaseString]) continue;
+        NSDictionary *entry = metadata[file.lastPathComponent];
+        BOOL metadataMatch = [entry isKindOfClass:NSDictionary.class] &&
+            [entry[@"title"] isKindOfClass:NSString.class] &&
+            [entry[@"title"] caseInsensitiveCompare:title] == NSOrderedSame &&
+            [[entry[@"author"] isKindOfClass:NSString.class] ? entry[@"author"] : @"" caseInsensitiveCompare:artist] == NSOrderedSame;
+        BOOL fileMatch = ![baseName isEqualToString:@"Online track"] &&
+            [file.lastPathComponent.stringByDeletingPathExtension caseInsensitiveCompare:baseName] == NSOrderedSame;
+        if (!metadataMatch && !fileMatch) continue;
+        NSNumber *regularFile = nil;
+        [file getResourceValue:&regularFile forKey:NSURLIsRegularFileKey error:nil];
+        if (!regularFile.boolValue) continue;
+        if (match) return nil;
+        match = file.lastPathComponent;
+    }
+    return match;
+}
+
+static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString **error) {
+    NSString *name = YTMModuleTrackBaseName(track);
 
     NSFileManager *manager = NSFileManager.defaultManager;
     NSURL *directory = [YTMOnlineTrackStagingDirectory() URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
@@ -557,7 +604,7 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
     }
     [self setStatus:@"Loading module…"];
     __weak typeof(self) weakSelf = self;
-    self.request = YTMStartModuleDownload(self.link, YTMManifestByteLimit, ^(NSURL *file, NSString *error) {
+    self.request = YTMStartModuleDownload(self.link, YTMManifestByteLimit, ^(NSURL *file, NSURL *resolvedURL, NSString *error) {
         NSString *source = file ? YTMEightSpineSource([NSData dataWithContentsOfURL:file]) : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) self = weakSelf;
@@ -612,6 +659,15 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
     if (self.request || self.runtime || indexPath.row >= self.visibleTracks.count) return;
 
     NSDictionary *track = self.visibleTracks[indexPath.row];
+    if (![track[@"kind"] isEqual:@"album"]) {
+        YTMOfflinePlayerManager *player = YTMOfflinePlayerManager.sharedManager;
+        NSString *download = YTMDownloadedModuleTrack(track, player.downloadsDirectoryURL);
+        if (download) {
+            [player playPlaylist:@[download] startIndex:0];
+            [self dismissViewControllerAnimated:YES completion:nil];
+            return;
+        }
+    }
     if (!self.provider.length) {
         [self downloadTrack:track];
         return;
@@ -633,7 +689,9 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
             return;
         }
         NSString *format = url.pathExtension.lowercaseString;
-        if (![@[@"mp3", @"m4a", @"wav", @"flac", @"aac"] containsObject:format]) format = @"";
+        if (![@[@"mp3", @"m4a", @"wav", @"flac", @"aac"] containsObject:format]) {
+            format = [result[@"format"] isKindOfClass:NSString.class] ? result[@"format"] : @"";
+        }
         [self downloadTrack:@{@"url": url, @"title": track[@"title"], @"artist": track[@"artist"], @"format": format}];
     }];
 }
@@ -642,7 +700,7 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
     self.navigationItem.prompt = @"Downloading track…";
     self.navigationItem.rightBarButtonItem.enabled = NO;
     __weak typeof(self) weakSelf = self;
-    self.request = YTMStartModuleDownload(track[@"url"], YTMAudioByteLimit, ^(NSURL *file, NSString *error) {
+    self.request = YTMStartModuleDownload(track[@"url"], YTMAudioByteLimit, ^(NSURL *file, NSURL *resolvedURL, NSString *error) {
         NSURL *staged = file ? YTMStageModuleTrack(file, track, &error) : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) self = weakSelf;
@@ -755,7 +813,8 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
         }];
         __weak UIAlertController *weakEditor = editor;
         [editor addAction:[UIAlertAction actionWithTitle:@"Apply" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-            self.moduleSettings[key] = weakEditor.textFields.firstObject.text ?: @"";
+            NSString *value = weakEditor.textFields.firstObject.text ?: @"";
+            self.moduleSettings[key] = [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         }]];
     }
     [editor addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
@@ -771,7 +830,7 @@ static NSURL *YTMStageModuleTrack(NSURL *location, NSDictionary *track, NSString
     self.navigationItem.prompt = @"Preparing module file…";
     self.navigationItem.rightBarButtonItem.enabled = NO;
     __weak typeof(self) weakSelf = self;
-    self.request = YTMStartModuleDownload(self.link, YTMManifestByteLimit, ^(NSURL *file, NSString *error) {
+    self.request = YTMStartModuleDownload(self.link, YTMManifestByteLimit, ^(NSURL *file, NSURL *resolvedURL, NSString *error) {
         NSData *data = file ? [NSData dataWithContentsOfURL:file] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) self = weakSelf;

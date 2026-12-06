@@ -114,9 +114,10 @@ static NSString *YTMSpineNetworkError(NSError *error) {
     NSString *raw = [body[@"url"] isKindOfClass:NSString.class] ? body[@"url"] : @"";
     NSURL *url = raw.length <= 4096 ? [NSURL URLWithString:raw] : nil;
     NSString *method = [body[@"method"] isKindOfClass:NSString.class] ? [body[@"method"] uppercaseString] : @"GET";
-    NSData *data = [body[@"body"] isKindOfClass:NSString.class] ? [body[@"body"] dataUsingEncoding:NSUTF8StringEncoding] : nil;
+    NSString *encoded = [body[@"body"] isKindOfClass:NSString.class] ? body[@"body"] : nil;
+    NSData *data = encoded && encoded.length <= 349528 ? [[NSData alloc] initWithBase64EncodedString:encoded options:0] : nil;
     if (![url.scheme.lowercaseString isEqualToString:@"https"] || !url.host.length || url.user || url.password ||
-        ![@[@"GET", @"HEAD", @"POST", @"PUT", @"DELETE", @"PATCH"] containsObject:method] || data.length > 262144) {
+        ![@[@"GET", @"HEAD", @"POST", @"PUT", @"DELETE", @"PATCH"] containsObject:method] || (encoded && !data) || data.length > 262144) {
         [self send:@{@"kind": @"response", @"id": identifier, @"error": @"The module sent an invalid HTTPS request."}
            function:@"window.musicAttemptResponse"];
         return;
@@ -186,12 +187,13 @@ static NSString *YTMSpineNetworkError(NSError *error) {
         [self send:@{@"kind": @"response", @"id": item[@"id"], @"error": failure}
            function:@"window.musicAttemptResponse"];
     } else {
-        NSString *text = [[NSString alloc] initWithData:item[@"data"] encoding:NSUTF8StringEncoding] ?: @"";
-        NSMutableDictionary *headers = [@{@"content-type": response.MIMEType ?: @"text/plain"} mutableCopy];
+        NSString *encoded = [item[@"data"] base64EncodedStringWithOptions:0];
+        NSString *contentType = [response valueForHTTPHeaderField:@"Content-Type"] ?: response.MIMEType ?: @"text/plain";
+        NSMutableDictionary *headers = [@{@"content-type": contentType} mutableCopy];
         NSString *location = [response valueForHTTPHeaderField:@"Location"];
         if (location.length) headers[@"location"] = location;
         [self send:@{@"kind": @"response", @"id": item[@"id"], @"status": @(response.statusCode),
-                     @"body": text, @"headers": headers}
+                     @"bodyBase64": encoded, @"headers": headers}
            function:@"window.musicAttemptResponse"];
     }
 }

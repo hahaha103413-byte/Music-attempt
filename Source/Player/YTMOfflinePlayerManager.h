@@ -31,6 +31,7 @@ extern BOOL gIsOfflineUpdatingNowPlayingInfo;
 @property (nonatomic, strong, readonly) NSString *currentFileName;
 @property (nonatomic, assign, readonly) BOOL isPlaying;
 @property (nonatomic, assign) BOOL isShuffleEnabled;
+@property (nonatomic) NSInteger equalizerPreset;
 @property (nonatomic, assign) YTMOfflineRepeatMode repeatMode;
 @property (nonatomic, assign, readonly) NSTimeInterval currentTime;
 @property (nonatomic, assign, readonly) NSTimeInterval duration;
@@ -40,6 +41,7 @@ extern BOOL gIsOfflineUpdatingNowPlayingInfo;
 @property (nonatomic, strong, readonly) NSString *currentArtist;
 
 + (instancetype)sharedManager;
++ (NSArray<NSString *> *)equalizerPresetNames;
 
 - (void)playPlaylist:(NSArray<NSString *> *)playlist startIndex:(NSInteger)index;
 - (void)playTrackAtIndex:(NSInteger)index;

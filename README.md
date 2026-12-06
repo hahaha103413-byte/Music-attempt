@@ -4,20 +4,22 @@ Music-attempt is a standalone music library and offline player for iOS and Andro
 
 > **Vibe-coded project.** Music-attempt was built with AI assistance. The downloads below are experimental preview builds.
 
-## Download v1.2.1 Preview
+## Download v1.2.2 Preview
 
 | Platform | Download | Installation |
 | --- | --- | --- |
 | Android 8+ | [MusicAttempt.apk][apk] | Install the debug-signed APK. Keep Android System WebView up to date for 8Spine modules. |
 | iOS 15+ (arm64) | [MusicAttempt.ipa][ipa] | Sign or re-sign the IPA with a compatible iOS sideloading tool. |
 
-The release page lists changes and SHA-256 checksums. [v1.2.1 release notes][release] · [All releases][releases]
+The release page lists changes and SHA-256 checksums. [v1.2.2 release notes][release] · [All releases][releases]
 
 ## Library and playback
 
 - Import MP3 or M4A files, create playlists, sort tracks, and play or shuffle your library offline.
 - On iOS, choose **System**, **Studio**, or **Hi-Fi** in the **Layout** menu. Studio and Hi-Fi include a Home dashboard with recently played tracks and a mini-player.
 - On Android, switch between **Library**, **Playlists**, and **Modules**.
+- Open **For You** or **Equalizer** from **Library** on Android or the **Listening** menu on iOS. Recommendations use recent listening to suggest tracks from your downloads.
+- Tap a module result that matches a downloaded track to play the saved copy directly.
 
 | iOS Home and playlists | iOS library and player |
 | --- | --- |
@@ -73,9 +75,9 @@ Full credit for the original 8Spine module system and the Module Library goes to
 
 Music-attempt grew out of **MaxMusic** and **YTMusicUltimate**. The repository still contains separate workflows for the legacy YouTube Music tweak. [MaxMusic][maxmusic] · [YTMusicUltimate][ytmu] · [Legacy IPA workflow](.github/workflows/main.yml) · [Legacy DEB workflow](.github/workflows/debgenerator.yml)
 
-[apk]: https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.2.1/MusicAttempt.apk
-[ipa]: https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.2.1/MusicAttempt.ipa
-[release]: https://github.com/hahaha103413-byte/Music-attempt/releases/tag/v1.2.1
+[apk]: https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.2.2/MusicAttempt.apk
+[ipa]: https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.2.2/MusicAttempt.ipa
+[release]: https://github.com/hahaha103413-byte/Music-attempt/releases/tag/v1.2.2
 [releases]: https://github.com/hahaha103413-byte/Music-attempt/releases
 [demo]: https://github.com/hahaha103413-byte/Music-attempt/releases/download/v1.1.0/demo-module.json
 [issues]: https://github.com/hahaha103413-byte/Music-attempt/issues/new/choose

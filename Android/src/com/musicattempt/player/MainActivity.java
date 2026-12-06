@@ -196,6 +196,10 @@ public final class MainActivity extends Activity {
     private void showLibrary() {
         List<MusicLibrary.Track> tracks = library.tracks();
         resetBody("Library", tracks.size() + (tracks.size() == 1 ? " track" : " tracks") + " available offline");
+        LinearLayout listening = row();
+        listening.addView(button("For You", this::showRecommendations, false), weighted());
+        listening.addView(button("Equalizer", this::showEqualizer, false), weighted());
+        addSpaced(body, listening);
         if (tracks.isEmpty()) {
             LinearLayout empty = column();
             empty.setPadding(dp(18), dp(18), dp(18), dp(18));
@@ -212,6 +216,24 @@ public final class MainActivity extends Activity {
         addSpaced(body, actions);
         if (sorted) tracks.sort((a, b) -> String.CASE_INSENSITIVE_ORDER.compare(a.title, b.title));
         showTrackRows(tracks, null);
+    }
+
+    private void showRecommendations() {
+        screen = "For You";
+        List<MusicLibrary.Track> tracks = library.recommendations();
+        resetBody("For You", tracks.isEmpty() ? "Play a downloaded track to get recommendations." : "From your library, based on what you play.");
+        addSpaced(body, button("‹ Library", () -> navigate("Library"), false));
+        showTrackRows(tracks, null);
+    }
+
+    private void showEqualizer() {
+        new AlertDialog.Builder(this).setTitle("Equalizer")
+                .setSingleChoiceItems(PlaybackService.EQUALIZER_PRESETS, PlaybackService.equalizerPreset(this), (dialog, preset) -> {
+                    PlaybackService.saveEqualizerPreset(this, preset);
+                    if (playback != null && !playback.applyEqualizer()) toast("Equalizer is unavailable on this audio output.");
+                    dialog.dismiss();
+                })
+                .setNegativeButton("Cancel", null).show();
     }
 
     private void showTrackRows(List<MusicLibrary.Track> tracks, String playlist) {
@@ -541,7 +563,7 @@ public final class MainActivity extends Activity {
                         addSpaced(results, button(label, () -> {
                             if ("album".equals(kind)) {
                                 loadSpineResults(module, catalog, "files", item.optString("id"), results);
-                            } else {
+                            } else if (!playDownloadedTrack(title, artist)) {
                                 runWork("Resolving " + title + "…", () -> {
                                     JSONObject resolved = (JSONObject) SpineRuntime.run(this, catalog.source, "resolve", item, catalog.values);
                                     URI url = ModuleCatalog.https(resolved.optString("url"));
@@ -566,9 +588,16 @@ public final class MainActivity extends Activity {
             labels.addView(text(song.title, 16, TEXT, true));
             if (!song.artist.isEmpty()) labels.addView(text(song.artist, 13, MUTED, false));
             line.addView(labels, weighted());
-            Button get = button("↓ Import", () -> runWork("Downloading " + song.title + "…", () -> library.importSong(song),
-                    track -> { toast(track.title + " added to Library."); }), false);
-            get.setContentDescription("Import " + song.title);
+            boolean downloaded = library.downloadedTrack(song.title, song.artist) != null;
+            Button get = button(downloaded ? "▶ Play" : "↓ Import", () -> {
+                if (!playDownloadedTrack(song.title, song.artist)) {
+                    runWork("Downloading " + song.title + "…", () -> library.importSong(song), track -> {
+                        toast(track.title + " added to Library.");
+                        renderSongs(songs, query, results, limit);
+                    });
+                }
+            }, false);
+            get.setContentDescription((downloaded ? "Play " : "Import ") + song.title);
             line.addView(get);
             addSpaced(results, line);
         }
@@ -646,6 +675,13 @@ public final class MainActivity extends Activity {
                 })).show();
     }
 
+    private boolean playDownloadedTrack(String title, String artist) {
+        MusicLibrary.Track track = library.downloadedTrack(title, artist);
+        if (track == null) return false;
+        play(Collections.singletonList(track), 0, false);
+        return true;
+    }
+
     private void play(List<MusicLibrary.Track> tracks, int index, boolean shuffle) {
         if (tracks.isEmpty()) return;
         ArrayList<String> ids = new ArrayList<>();
@@ -697,13 +733,17 @@ public final class MainActivity extends Activity {
         String error = playback.takeError();
         if (error != null) toast(error);
         if (track == null) return;
-        nowPlaying.setText(track.artist.isEmpty() ? track.title : track.title + "\n" + track.artist);
+        String label = track.artist.isEmpty() ? track.title : track.title + "\n" + track.artist;
+        if (!android.text.TextUtils.equals(nowPlaying.getText(), label)) nowPlaying.setText(label);
         boolean playing = playback.isPlaying();
-        playPause.setText(playing ? "Ⅱ" : "▶");
-        playPause.setContentDescription(playing ? "Pause" : "Play");
+        String symbol = playing ? "Ⅱ" : "▶";
+        if (!android.text.TextUtils.equals(playPause.getText(), symbol)) playPause.setText(symbol);
+        String action = playing ? "Pause" : "Play";
+        if (!android.text.TextUtils.equals(playPause.getContentDescription(), action)) playPause.setContentDescription(action);
         if (!seeking) {
-            seek.setMax(Math.max(1, playback.duration()));
-            seek.setEnabled(playback.duration() > 0);
+            int duration = playback.duration();
+            seek.setMax(Math.max(1, duration));
+            seek.setEnabled(duration > 0);
             seek.setProgress(playback.position());
         }
     }

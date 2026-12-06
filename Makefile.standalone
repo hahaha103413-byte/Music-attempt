@@ -11,7 +11,7 @@ MusicAttempt_FILES = Standalone/main.m \
     Source/Player/YTMOfflinePlayerViewController.m Source/Utils/YTMDownloadMetadata.m \
     Source/Music/YTMMusicSource.m Source/Music/YTMOnlineMusicModules.m Source/Music/YTMSpineRuntime.m
 MusicAttempt_CFLAGS = -fobjc-arc -DMUSIC_ATTEMPT_STANDALONE=1
-MusicAttempt_FRAMEWORKS = UIKit Foundation AVFoundation MediaPlayer CoreMedia UniformTypeIdentifiers WebKit
+MusicAttempt_FRAMEWORKS = UIKit Foundation AVFoundation MediaPlayer MediaToolbox CoreMedia UniformTypeIdentifiers WebKit
 MusicAttempt_RESOURCE_DIRS = Standalone/Resources
 MusicAttempt_RESOURCE_FILES = Modules/runner.html
 

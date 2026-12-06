@@ -4,8 +4,10 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -39,7 +41,9 @@ final class EightSpine {
         for (String path : paths) {
             URI index = link.resolve(path);
             try {
-                List<MusicLibrary.Module> entries = parseDirectory(index, ModuleCatalog.fetchText(index));
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                URI resolvedIndex = ModuleCatalog.download(index, bytes, ModuleCatalog.MANIFEST_LIMIT);
+                List<MusicLibrary.Module> entries = parseDirectory(resolvedIndex, new String(bytes.toByteArray(), StandardCharsets.UTF_8));
                 if (!entries.isEmpty()) return entries;
             } catch (IOException | JSONException ignored) {
                 // Use the public snapshot if the directory is unavailable.

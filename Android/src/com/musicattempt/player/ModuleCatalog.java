@@ -78,7 +78,7 @@ final class ModuleCatalog {
     static String audioFormat(String file, String hint) {
         String format = formatForName(file);
         if (!format.isEmpty()) return format;
-        String normalized = hint.toLowerCase(Locale.ROOT);
+        String normalized = hint.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
         if (FORMATS.contains(normalized)) return normalized;
         switch (normalized) {
             case "audio/mpeg": return "mp3";
@@ -175,7 +175,7 @@ final class ModuleCatalog {
         return buffer.toByteArray();
     }
 
-    static void download(URI uri, OutputStream destination, long limit) throws IOException {
+    static URI download(URI uri, OutputStream destination, long limit) throws IOException {
         URI current = https(uri.toString());
         for (int redirects = 0; redirects <= 5; redirects++) {
             URL url = current.toURL();
@@ -200,7 +200,7 @@ final class ModuleCatalog {
                 try (InputStream stream = connection.getInputStream()) {
                     copy(stream, destination, limit);
                 }
-                return;
+                return current;
             } finally {
                 connection.disconnect();
             }

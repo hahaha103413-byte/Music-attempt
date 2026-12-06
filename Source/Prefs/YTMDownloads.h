@@ -16,4 +16,6 @@
 @property (nonatomic, strong) UIButton *deleteSelectionButton;
 @property (nonatomic, strong) NSMutableSet<NSString *> *selectedAudioFiles;
 @property (nonatomic, assign) BOOL isSelectingAudioFiles;
+- (void)showEqualizer;
+- (void)showRecommendations;
 @end

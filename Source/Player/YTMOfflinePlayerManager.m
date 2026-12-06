@@ -1,6 +1,117 @@
 #import "YTMOfflinePlayerManager.h"
 #import "../Utils/YTMLibraryPath.h"
 #import <AVFoundation/AVFoundation.h>
+#import <MediaToolbox/MediaToolbox.h>
+#import <stdatomic.h>
+#import <math.h>
+
+static NSString * const YTMEqualizerPresetKey = @"MusicAttemptEqualizerPreset";
+static atomic_int YTMActiveEqualizerPreset;
+enum { YTMEqualizerPresetCount = 4, YTMEqualizerMaxChannels = 32 };
+
+typedef struct {
+    float b0, b1, b2, a1, a2, headroom;
+} YTMEqualizerCoefficients;
+
+typedef struct {
+    YTMEqualizerCoefficients presets[YTMEqualizerPresetCount];
+    float state[YTMEqualizerMaxChannels][2];
+    int lastPreset;
+    BOOL supported;
+} YTMEqualizerTapState;
+
+static void YTMEqualizerInitialize(MTAudioProcessingTapRef tap, void *info, void **storage) {
+    *storage = calloc(1, sizeof(YTMEqualizerTapState));
+}
+
+static void YTMEqualizerFinalize(MTAudioProcessingTapRef tap) {
+    free(MTAudioProcessingTapGetStorage(tap));
+}
+
+static void YTMEqualizerPrepare(MTAudioProcessingTapRef tap, CMItemCount frames, const AudioStreamBasicDescription *format) {
+    YTMEqualizerTapState *state = MTAudioProcessingTapGetStorage(tap);
+    if (!state) return;
+    state->supported = format->mFormatID == kAudioFormatLinearPCM &&
+        (format->mFormatFlags & kAudioFormatFlagIsFloat) && format->mBitsPerChannel == 32 &&
+        format->mChannelsPerFrame <= YTMEqualizerMaxChannels && format->mSampleRate > 0;
+    state->lastPreset = -1;
+    if (!state->supported) return;
+
+    // Three broad peaking filters, one per preset. Precompute coefficients outside the render callback.
+    const double centers[] = {0, 125, 1500, 5500};
+    const double gains[] = {0, 4, 3, 4};
+    for (int p = 1; p < YTMEqualizerPresetCount; p++) {
+        double frequency = fmin(centers[p], format->mSampleRate * 0.40);
+        double omega = 2 * M_PI * frequency / format->mSampleRate;
+        double alpha = sin(omega) / 1.4;
+        double a = pow(10, gains[p] / 40);
+        double a0 = 1 + alpha / a;
+        state->presets[p] = (YTMEqualizerCoefficients){
+            (1 + alpha * a) / a0, -2 * cos(omega) / a0, (1 - alpha * a) / a0,
+            -2 * cos(omega) / a0, (1 - alpha / a) / a0, pow(10, -gains[p] / 20)
+        };
+    }
+}
+
+static void YTMEqualizerProcess(MTAudioProcessingTapRef tap, CMItemCount frames, MTAudioProcessingTapFlags flags,
+                                AudioBufferList *buffers, CMItemCount *framesOut, MTAudioProcessingTapFlags *flagsOut) {
+    *framesOut = 0;
+    if (MTAudioProcessingTapGetSourceAudio(tap, frames, buffers, flagsOut, NULL, framesOut) != noErr) {
+        *framesOut = 0;
+        return;
+    }
+    YTMEqualizerTapState *state = MTAudioProcessingTapGetStorage(tap);
+    if (!state || !state->supported) return;
+    int preset = atomic_load_explicit(&YTMActiveEqualizerPreset, memory_order_relaxed);
+    if (preset != state->lastPreset || (*flagsOut & kMTAudioProcessingTapFlag_StartOfStream)) {
+        memset(state->state, 0, sizeof(state->state));
+        state->lastPreset = preset;
+    }
+    if (!preset) return;
+    YTMEqualizerCoefficients filter = state->presets[preset];
+    unsigned channelOffset = 0;
+    for (unsigned i = 0; i < buffers->mNumberBuffers; i++) {
+        AudioBuffer buffer = buffers->mBuffers[i];
+        unsigned channels = buffer.mNumberChannels;
+        if (!channels || channels > YTMEqualizerMaxChannels - channelOffset) return;
+        float *samples = buffer.mData;
+        CMItemCount available = MIN(*framesOut, buffer.mDataByteSize / (sizeof(float) * channels));
+        if (samples) for (CMItemCount frame = 0; frame < available; frame++) {
+            for (unsigned channel = 0; channel < channels; channel++) {
+                float *sample = &samples[frame * channels + channel];
+                float *history = state->state[channelOffset + channel];
+                float input = *sample;
+                float output = filter.b0 * input + history[0];
+                history[0] = filter.b1 * input - filter.a1 * output + history[1];
+                history[1] = filter.b2 * input - filter.a2 * output;
+                *sample = output * filter.headroom;
+            }
+        }
+        channelOffset += channels;
+    }
+}
+
+static void YTMInstallEqualizer(AVPlayerItem *item) {
+    AVAssetTrack *track = [item.asset tracksWithMediaType:AVMediaTypeAudio].firstObject;
+    if (!track) return;
+    // Populate the SDK's packed callback structure on the stack so its function
+    // pointers do not require unaligned relocations in the application binary.
+    MTAudioProcessingTapCallbacks callbacks = {0};
+    volatile MTAudioProcessingTapCallbacks *fields = &callbacks;
+    fields->version = kMTAudioProcessingTapCallbacksVersion_0;
+    fields->init = YTMEqualizerInitialize;
+    fields->finalize = YTMEqualizerFinalize;
+    fields->prepare = YTMEqualizerPrepare;
+    fields->process = YTMEqualizerProcess;
+    MTAudioProcessingTapRef tap = NULL;
+    if (MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects, &tap) != noErr) return;
+    AVMutableAudioMixInputParameters *parameters = [AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:track];
+    parameters.audioTapProcessor = tap;
+    CFRelease(tap);
+    AVMutableAudioMix *mix = [AVMutableAudioMix audioMix];
+    mix.inputParameters = @[parameters];
+    item.audioMix = mix;
+}
 
 NSString * const YTMOfflinePlayerStateDidChangeNotification = @"YTMOfflinePlayerStateDidChangeNotification";
 NSString * const YTMOfflinePlayerTrackDidChangeNotification = @"YTMOfflinePlayerTrackDidChangeNotification";
@@ -42,6 +153,20 @@ BOOL gIsOfflineUpdatingNowPlayingInfo = NO;
 
 @implementation YTMOfflinePlayerManager
 
++ (NSArray<NSString *> *)equalizerPresetNames {
+    return @[@"Off", @"Bass Boost", @"Vocal", @"Treble Boost"];
+}
+
+- (NSInteger)equalizerPreset {
+    return atomic_load_explicit(&YTMActiveEqualizerPreset, memory_order_relaxed);
+}
+
+- (void)setEqualizerPreset:(NSInteger)preset {
+    if (preset < 0 || preset >= YTMEqualizerPresetCount) return;
+    atomic_store_explicit(&YTMActiveEqualizerPreset, (int)preset, memory_order_relaxed);
+    [NSUserDefaults.standardUserDefaults setInteger:preset forKey:YTMEqualizerPresetKey];
+}
+
 + (instancetype)sharedManager {
     static YTMOfflinePlayerManager *sharedInstance = nil;
     static dispatch_once_t onceToken;
@@ -54,6 +179,10 @@ BOOL gIsOfflineUpdatingNowPlayingInfo = NO;
 - (instancetype)init {
     self = [super init];
     if (self) {
+        NSInteger preset = [NSUserDefaults.standardUserDefaults integerForKey:YTMEqualizerPresetKey];
+        if (preset >= 0 && preset < YTMEqualizerPresetCount) {
+            atomic_store_explicit(&YTMActiveEqualizerPreset, (int)preset, memory_order_relaxed);
+        }
         _playlist = @[];
         _currentIndex = NSNotFound;
         _repeatMode = YTMOfflineRepeatModeAll;
@@ -155,6 +284,7 @@ static NSString * const YTMRecentDownloadsKey = @"YTMusicUltimateRecentDownloads
 
     AVPlayerItem *playerItem = [AVPlayerItem playerItemWithURL:fileURL];
     if (!playerItem) return;
+    YTMInstallEqualizer(playerItem);
 
     self.isOfflinePlayerActive = YES;
     [self setupAudioSession];

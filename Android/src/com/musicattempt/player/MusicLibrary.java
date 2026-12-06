@@ -21,8 +21,11 @@ import java.net.URI;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 final class MusicLibrary {
@@ -55,6 +58,9 @@ final class MusicLibrary {
     private final Context context;
     private final SharedPreferences prefs;
     private final File directory;
+    private String indexedTrackData;
+    private final List<Track> indexedTracks = new ArrayList<>();
+    private final Map<String, Track> tracksById = new HashMap<>();
 
     private MusicLibrary(Context context) {
         this.context = context;
@@ -92,20 +98,88 @@ final class MusicLibrary {
     File file(String id) { return new File(directory, id); }
 
     synchronized List<Track> tracks() {
-        JSONArray entries = array("tracks");
+        refreshTrackIndex();
         List<Track> result = new ArrayList<>();
+        for (Track track : indexedTracks) if (file(track.id).isFile()) result.add(track);
+        return result;
+    }
+
+    private void refreshTrackIndex() {
+        String data = prefs.getString("tracks", "[]");
+        if (data.equals(indexedTrackData)) return;
+        indexedTracks.clear();
+        tracksById.clear();
+        JSONArray entries;
+        try { entries = new JSONArray(data); }
+        catch (JSONException e) { entries = new JSONArray(); }
         for (int i = 0; i < entries.length(); i++) {
             JSONObject item = entries.optJSONObject(i);
             if (item == null) continue;
             String id = item.optString("id");
-            if (!id.isEmpty() && file(id).isFile()) result.add(new Track(id, item.optString("title"), item.optString("artist")));
+            if (id.isEmpty()) continue;
+            Track track = new Track(id, item.optString("title"), item.optString("artist"));
+            indexedTracks.add(track);
+            tracksById.putIfAbsent(id, track);
         }
-        return result;
+        indexedTrackData = data;
     }
 
     synchronized Track track(String id) {
-        for (Track track : tracks()) if (track.id.equals(id)) return track;
-        return null;
+        refreshTrackIndex();
+        return indexedTrack(id);
+    }
+
+    synchronized Track downloadedTrack(String title, String artist) {
+        refreshTrackIndex();
+        Track match = null;
+        for (Track track : indexedTracks) {
+            if (!track.title.trim().equalsIgnoreCase(title.trim())
+                    || !track.artist.trim().equalsIgnoreCase(artist.trim()) || !file(track.id).isFile()) continue;
+            if (match != null) return null;
+            match = track;
+        }
+        return match;
+    }
+
+    synchronized void recordPlayback(String id) {
+        JSONArray recent = array("recent");
+        JSONArray updated = new JSONArray().put(id);
+        for (int i = 0; i < recent.length() && updated.length() < 30; i++) {
+            String previous = recent.optString(i);
+            if (!previous.equals(id)) updated.put(previous);
+        }
+        prefs.edit().putString("recent", updated.toString()).apply();
+    }
+
+    synchronized List<Track> recommendations() {
+        refreshTrackIndex();
+        JSONArray history = array("recent");
+        Map<String, Integer> recent = new HashMap<>();
+        Map<String, Integer> artists = new HashMap<>();
+        for (int i = 0; i < history.length(); i++) {
+            Track track = indexedTrack(history.optString(i));
+            if (track == null) continue;
+            recent.put(track.id, i);
+            String artist = track.artist.trim().toLowerCase(Locale.ROOT);
+            if (!artist.isEmpty()) artists.merge(artist, history.length() - i, Integer::sum);
+        }
+        List<Track> result = new ArrayList<>();
+        if (recent.isEmpty()) return result;
+        result = tracks();
+        result.sort((a, b) -> {
+            boolean aRecent = recent.containsKey(a.id);
+            boolean bRecent = recent.containsKey(b.id);
+            if (aRecent != bRecent) return aRecent ? 1 : -1;
+            if (aRecent) return Integer.compare(recent.get(b.id), recent.get(a.id));
+            return Integer.compare(artists.getOrDefault(b.artist.trim().toLowerCase(Locale.ROOT), 0),
+                    artists.getOrDefault(a.artist.trim().toLowerCase(Locale.ROOT), 0));
+        });
+        return new ArrayList<>(result.subList(0, Math.min(8, result.size())));
+    }
+
+    private Track indexedTrack(String id) {
+        Track track = tracksById.get(id);
+        return track != null && file(id).isFile() ? track : null;
     }
 
     synchronized List<Module> modules() {
@@ -312,10 +386,11 @@ final class MusicLibrary {
     }
 
     synchronized List<Track> playlist(String name) {
+        refreshTrackIndex();
         List<Track> result = new ArrayList<>();
         JSONArray ids = playlists().optJSONArray(name);
         if (ids != null) for (int i = 0; i < ids.length(); i++) {
-            Track track = track(ids.optString(i));
+            Track track = indexedTrack(ids.optString(i));
             if (track != null) result.add(track);
         }
         return result;

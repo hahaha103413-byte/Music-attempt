@@ -3,6 +3,7 @@ package com.musicattempt.player;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Base64;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -166,7 +167,7 @@ public final class SpineRuntime {
                 }
             }
             if (!message.isNull("body") && !"GET".equals(method) && !"HEAD".equals(method)) {
-                byte[] body = message.getString("body").getBytes(StandardCharsets.UTF_8);
+                byte[] body = Base64.decode(message.getString("body"), Base64.DEFAULT);
                 if (body.length > 262144) throw new IOException();
                 connection.setDoOutput(true);
                 try (OutputStream output = connection.getOutputStream()) { output.write(body); }
@@ -188,7 +189,7 @@ public final class SpineRuntime {
                     }
                     body.write(chunk, 0, count);
                 }
-                result.put("status", status).put("body", new String(body.toByteArray(), StandardCharsets.UTF_8))
+                result.put("status", status).put("bodyBase64", Base64.encodeToString(body.toByteArray(), Base64.NO_WRAP))
                         .put("headers", responseHeaders);
             }
         } catch (IOException | JSONException | RuntimeException e) {

@@ -37,7 +37,16 @@ function moduleFrame() {
   async function remoteFetch(input, init = {}) {
     const original = new Request(input, init);
     const headers = Object.fromEntries(original.headers);
-    let body = original.body === null ? null : await original.text();
+    let body = null;
+    if (original.body !== null) {
+      const bytes = new Uint8Array(await original.arrayBuffer());
+      if (bytes.length > 262144) throw requestError("The module request body was too large.");
+      let binary = "";
+      for (let offset = 0; offset < bytes.length; offset += 8192) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+      }
+      body = btoa(binary);
+    }
     let method = original.method;
     let url = new URL(original.url);
     for (let redirects = 0; ; redirects++) {
@@ -54,7 +63,15 @@ function moduleFrame() {
         if (status >= 200 && status < 300) receivedSuccess = true;
         else if (status >= 400) failedRequest = "The module server returned HTTP " + status + ".";
         const noBody = method === "HEAD" || [204, 205, 304].includes(status);
-        return new Response(noBody ? null : payload.body, { status, headers: payload.headers || {} });
+        const data = noBody ? null : (typeof payload.bodyBase64 === "string"
+          ? Uint8Array.from(atob(payload.bodyBase64), character => character.charCodeAt(0))
+          : payload.body);
+        const response = new Response(data, { status, headers: payload.headers || {} });
+        Object.defineProperties(response, {
+          url: { value: url.href },
+          redirected: { value: redirects > 0 }
+        });
+        return response;
       }
       if (original.redirect === "error") throw requestError("The module server redirected the request.");
       if (redirects === 5) throw requestError("The module server redirected too many times.");
@@ -139,7 +156,7 @@ function moduleFrame() {
       preferences[option.key] = { value };
       if (option.type === "debrid" && option.provider && value) {
         context.debridProvider = option.provider;
-        context.debridApiKey = value;
+        context.debridApiKey = value.trim();
       }
     }
     switch (action) {
@@ -162,8 +179,15 @@ function moduleFrame() {
           ? await module.getStreamUrl(text(entry.parentId, 2048), text(entry.id, 2048), context)
           : await module.getTrackStreamUrl(text(entry.id, 2048), undefined, context);
         const url = typeof result === "string" ? result : result && (result.streamUrl || result.url || result.downloadUrl);
-        if (typeof url !== "string" || !url.length) throw new Error("The module did not return a direct audio link.");
-        return { url, format: text(result && (result.format || result.mimeType), 40) || text(entry.format, 40) };
+        let audioURL;
+        if (typeof url === "string" && url.length <= 4096) {
+          try { audioURL = new URL(url.trim()); } catch (_) { /* Handled below. */ }
+        }
+        if (!audioURL || audioURL.protocol !== "https:" || audioURL.username || audioURL.password) {
+          throw new Error("The module did not return a direct HTTPS audio link.");
+        }
+        audioURL.hash = "";
+        return { url: audioURL.href, format: text(result && (result.format || result.mimeType), 40) || text(entry.format, 40) };
       }
       default:
         throw new Error("Unknown module operation.");

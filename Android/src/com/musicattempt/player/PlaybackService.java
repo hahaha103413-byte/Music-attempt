@@ -11,6 +11,8 @@ import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.MediaPlayer;
+import android.media.audiofx.Equalizer;
+import android.content.Context;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Binder;
@@ -36,6 +38,43 @@ public final class PlaybackService extends Service {
     private final List<String> queue = new ArrayList<>();
     private MediaSession session;
     private MediaPlayer player;
+    private Equalizer equalizer;
+    private boolean recordedPlayback;
+    static final String[] EQUALIZER_PRESETS = {"Off", "Bass Boost", "Vocal", "Treble Boost"};
+    private static final String EQUALIZER_PREFS = "playback_settings";
+
+    static int equalizerPreset(Context context) {
+        int value = context.getSharedPreferences(EQUALIZER_PREFS, MODE_PRIVATE).getInt("equalizer", 0);
+        return value >= 0 && value < EQUALIZER_PRESETS.length ? value : 0;
+    }
+
+    static void saveEqualizerPreset(Context context, int preset) {
+        context.getSharedPreferences(EQUALIZER_PREFS, MODE_PRIVATE).edit().putInt("equalizer", preset).apply();
+    }
+
+    boolean applyEqualizer() {
+        if (player == null || !prepared) return true;
+        int preset = equalizerPreset(this);
+        try {
+            if (preset == 0) {
+                if (equalizer != null) equalizer.setEnabled(false);
+                return true;
+            }
+            if (equalizer == null) equalizer = new Equalizer(0, player.getAudioSessionId());
+            short[] range = equalizer.getBandLevelRange();
+            for (short band = 0; band < equalizer.getNumberOfBands(); band++) {
+                int frequency = equalizer.getCenterFreq(band) / 1000;
+                int gain = 0;
+                if (preset == 1 && frequency <= 250) gain = 400;
+                else if (preset == 2 && frequency >= 500 && frequency <= 4000) gain = 300;
+                else if (preset == 3 && frequency >= 3500) gain = 400;
+                equalizer.setBandLevel(band, (short)Math.max(range[0], Math.min(range[1], gain)));
+            }
+            return equalizer.setEnabled(true) == android.media.audiofx.AudioEffect.SUCCESS;
+        } catch (RuntimeException unsupported) {
+            return false;
+        }
+    }
     private AudioManager audio;
     private AudioFocusRequest focus;
     private boolean prepared, wantsPlayback, foreground, audioFocused;
@@ -112,10 +151,12 @@ public final class PlaybackService extends Service {
         }
 
         player = new MediaPlayer();
+        recordedPlayback = false;
         player.setAudioAttributes(attributes());
         player.setOnPreparedListener(ready -> {
             if (ready != player) return;
             prepared = true;
+            if (!applyEqualizer()) error = "Equalizer is unavailable on this audio output.";
             session.setMetadata(new MediaMetadata.Builder()
                     .putString(MediaMetadata.METADATA_KEY_TITLE, track.title)
                     .putString(MediaMetadata.METADATA_KEY_ARTIST, track.artist)
@@ -160,6 +201,10 @@ public final class PlaybackService extends Service {
 
     private void releasePlayer() {
         prepared = false;
+        if (equalizer != null) {
+            equalizer.release();
+            equalizer = null;
+        }
         if (player != null) player.release();
         player = null;
     }
@@ -174,7 +219,13 @@ public final class PlaybackService extends Service {
         wantsPlayback = true;
         if (!prepared) return;
         if (!audioFocused) audioFocused = audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
-        if (audioFocused) player.start();
+        if (audioFocused) {
+            player.start();
+            if (!recordedPlayback && track != null) {
+                MusicLibrary.get(this).recordPlayback(track.id);
+                recordedPlayback = true;
+            }
+        }
         else {
             wantsPlayback = false;
             error = "Android did not grant audio focus.";
